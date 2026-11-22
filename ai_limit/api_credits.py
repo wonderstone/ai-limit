@@ -8,6 +8,7 @@ organization and grant semantics is available.
 from __future__ import annotations
 
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -27,7 +28,7 @@ API_CREDIT_CONTRACT = "api-credit/v1"
 API_CREDIT_CACHE_TTL_SECONDS = 300
 API_CREDIT_RETRY_MIN_SECONDS = 60
 API_CREDIT_RETRY_MAX_SECONDS = 900
-API_CREDIT_CACHE_MAX_ENTRIES = 2
+API_CREDIT_CACHE_MAX_ENTRIES = 3
 API_CREDIT_MAX_GRANTS = 256
 API_CREDIT_CONFIG_MAX_BYTES = 16 * 1024
 API_CREDIT_FETCH_TIMEOUT_SECONDS = 15
@@ -35,6 +36,8 @@ API_CREDIT_SINGLEFLIGHT_WAITERS_PER_BINDING = 2
 
 OPENAI_BILLING_URL = "https://platform.openai.com/settings/organization/billing/overview"
 CLAUDE_BILLING_URL = "https://platform.claude.com/settings/billing"
+GOOGLE_BILLING_URL = "https://aistudio.google.com/billing"
+API_CREDIT_BILLING_URLS = {"openai": OPENAI_BILLING_URL, "claude": CLAUDE_BILLING_URL, "google": GOOGLE_BILLING_URL}
 PROFILE_CONFIG_PATH = Path(
     os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")
 ) / "ai-limit" / "api-credit-profiles.json"
@@ -114,7 +117,7 @@ def _profile_config() -> dict[str, Any]:
 
 def configured_api_credit_binding(provider: str) -> AccountBinding:
     """Load one explicit local profile/org binding without reading credentials."""
-    if provider not in {"openai", "claude"}:
+    if provider not in API_CREDIT_BILLING_URLS:
         raise ValueError("unsupported API credit provider")
     raw = _profile_config().get(provider)
     if raw is None:
@@ -150,7 +153,7 @@ def _base_record(
     if binding_status is None:
         binding_status = "configured" if binding.configured else "unbound"
     source = "platform.claude.com" if provider == "claude" else "unverified"
-    billing_url = CLAUDE_BILLING_URL if provider == "claude" else OPENAI_BILLING_URL
+    billing_url = API_CREDIT_BILLING_URLS[provider]
     return {
         "contract": API_CREDIT_CONTRACT,
         "provider": provider,
@@ -324,10 +327,25 @@ def _collect_openai(binding: AccountBinding, timeout: int, checked_at: str) -> d
         raise _CollectorError(exc.code, mismatch=exc.mismatch) from None
 
 
+def _collect_google(binding: AccountBinding, timeout: int, checked_at: str) -> dict[str, Any]:
+    if not binding.configured or not binding.platform_session_allowed:
+        return _base_record("google", binding, checked_at=checked_at, error_code=(
+            "binding_required" if not binding.configured else "platform_session_permission_required"
+        ))
+    from ai_limit.google_billing import fetch_developer_credits
+
+    snapshot = fetch_developer_credits(binding.profile, binding.organization_id, timeout)
+    record = _base_record("google", binding, checked_at=checked_at, status="ok", binding_status="bound")
+    record.update(snapshot, source="me.developers.google.com/benefits",
+                  usage_restrictions=["Google Developer Program monthly Cloud grants"])
+    return record
+
+
 # Collectors never call inference endpoints; authentication stays memory-only.
 _COLLECTORS: dict[str, Callable[[AccountBinding, int, str], dict[str, Any]]] = {
     "openai": _collect_openai,
     "claude": _collect_claude,
+    "google": _collect_google,
 }
 
 
@@ -656,7 +674,7 @@ def _fetch_bound_provider(
 
 
 def live_api_credit_balances(*, force: bool = False, timeout: int = API_CREDIT_FETCH_TIMEOUT_SECONDS) -> dict[str, dict[str, Any]]:
-    """Return separate OpenAI and Claude API-credit/v1 snapshots.
+    """Return separate provider API-credit/v1 snapshots.
 
     The caller's 60-second widget tick can call this each cycle; bound live
     reads are cached for five minutes and share one in-flight fetch per account.
@@ -676,11 +694,10 @@ def live_api_credit_balances(*, force: bool = False, timeout: int = API_CREDIT_F
                 error_code=code,
                 binding_status="invalid",
             )
-            for provider in ("openai", "claude")
+            for provider in API_CREDIT_BILLING_URLS
         }
 
-    result: dict[str, dict[str, Any]] = {}
-    for provider in ("openai", "claude"):
+    def collect(provider: str) -> dict[str, Any]:
         try:
             raw = config.get(provider)
             if raw is None:
@@ -700,14 +717,14 @@ def live_api_credit_balances(*, force: bool = False, timeout: int = API_CREDIT_F
                     organization_name=_clean_text(raw.get("organization_name")),
                     platform_session_allowed=raw.get("reuse_platform_session") is True,
                 )
-            result[provider] = _fetch_bound_provider(
+            return _fetch_bound_provider(
                 provider,
                 binding,
                 force=force,
                 timeout=timeout,
             )
         except APICreditConfigurationError as exc:
-            result[provider] = _base_record(
+            return _base_record(
                 provider,
                 AccountBinding(provider=provider),
                 checked_at=checked_at,
@@ -715,7 +732,13 @@ def live_api_credit_balances(*, force: bool = False, timeout: int = API_CREDIT_F
                 error_code=str(exc),
                 binding_status="invalid",
             )
-    return result
+    # An enabled third collector must share the caller's time budget.
+    # Keep the original sequential path when the opt-in is absent.
+    google = config.get("google")
+    if isinstance(google, dict) and google.get("reuse_platform_session") is True:
+        with ThreadPoolExecutor(max_workers=len(API_CREDIT_BILLING_URLS), thread_name_prefix="api-credit") as pool:
+            return dict(zip(API_CREDIT_BILLING_URLS, pool.map(collect, API_CREDIT_BILLING_URLS)))
+    return {provider: collect(provider) for provider in API_CREDIT_BILLING_URLS}
 
 
 def clear_api_credit_cache() -> None:

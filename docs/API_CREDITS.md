@@ -25,6 +25,12 @@ browser label exactly, for example `Chrome/Default`.
     "profile": "Chrome/Default",
     "organization_id": "example-organization-uuid",
     "organization_name": "Example API organization"
+  },
+  "google": {
+    "profile": "Chrome/Default",
+    "organization_id": "ABCDEF-GHIJKL-MNOPQR",
+    "organization_name": "My Billing Account",
+    "reuse_platform_session": true
   }
 }
 ```
@@ -58,6 +64,20 @@ not treated as active spendable grants. A missing or expired Platform session
 requires signing in through the browser; the reader never refreshes or stores
 refresh tokens itself.
 
+## Google AI Studio developer grants
+
+Add a `google` binding using the exact Chrome profile, the Cloud Billing
+account ID as `organization_id` (such as `ABCDEF-GHIJKL-MNOPQR`),
+and `reuse_platform_session: true`. The selected profile must be signed in to
+Google Developer Program. The collector uses the read-only Benefits operation
+and reports only applied monthly Cloud grants matching that billing account.
+It excludes expired grants. The widget shows the earliest expiry among grants
+with a positive balance. AI Studio can include other types of Google Cloud
+credits, so the widget and API identify this narrower source.
+
+AI Studio's prepaid wallet is separate. This source does not report a purchased
+balance or a combined total. Both fields remain unknown.
+
 ## Claude Console
 
 The exact selected browser profile and organization are enforced. Purchased
@@ -71,7 +91,7 @@ malformed inputs remain unknown.
 ## Refresh and resource bounds
 
 The existing widget timer runs every 60 seconds. Successful API snapshots are
-cached for 300 seconds, with two cache entries and bounded single-flight reads.
+cached for 300 seconds, with three cache entries and bounded single-flight reads.
 Failures back off for 60, 120, 240, 480, then at most 900 seconds. Manual refresh
 bypasses the cache and retry delay and coalesces with an active refresh.
 `observed_at`, `checked_at` and the provider's `source_updated_at` are distinct;

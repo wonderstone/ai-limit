@@ -2855,7 +2855,7 @@ class AiLimitApp(rumps.App):
                 row_width = detail_w - inset * 2
                 if framed:
                     block_h = self._widget_detail_block_height(block, detail_w)
-                    border = "#44384f" if block[0]["family"] == "claude" else "#344352"
+                    border = {"claude": "#44384f", "google": "#2f4538"}.get(block[0]["family"], "#344352")
                     self._widget_add_box(bx, y(block_top, block_h), detail_w, block_h,
                                          "#242426", radius=10, border=border)
                     block_top += 8
@@ -3352,7 +3352,7 @@ class AiLimitApp(rumps.App):
             "Claude": "CL",
             "CodeX": "CX",
             "Antigravity": "AG",
-            "Gemini": "GM",
+            "Gemini App": "GM",
             "Copilot": "CP",
             "Grok": "GK",
             "DeepSeek": "DS",
@@ -3449,7 +3449,7 @@ class AiLimitApp(rumps.App):
         def section(name, color, data=None, *, family=None, subsection=None, order=0, stale=False):
             row = {"type": "section", "name": name, "color": color}
             if family:
-                row.update(family=family, family_label={"claude": "Claude", "openai": "OpenAI"}[family],
+                row.update(family=family, family_label={"claude": "Claude", "openai": "OpenAI", "google": "Google"}[family],
                            subsection_label=subsection, subsection_order=order)
             note = _stale_note(data, lang)
             if note:
@@ -3538,9 +3538,12 @@ class AiLimitApp(rumps.App):
             for provider, label, color in (
                 ("openai", "OpenAI API", "#93c5fd"),
                 ("claude", "Claude API", "#c4b5fd"),
+                ("google", "Google AI Studio", "#86efac"),
             ):
                 record = api_credits.get(provider)
                 if not isinstance(record, dict):
+                    continue
+                if provider == "google" and record.get("error_code") == "binding_required":
                     continue
                 # Account bindings and collection diagnostics remain in the
                 # snapshot/API, not the compact main window.
@@ -3552,8 +3555,10 @@ class AiLimitApp(rumps.App):
                 stale = status == "stale" or overdue or (age is not None and refresh_failed)
                 cached = stale or record.get("cache_hit") is True
                 cache_suffix = _tr(lang, " · 缓存", " · cached") if cached else ""
+                subsection = (_tr(lang, "AI Studio · API 赠金", "AI Studio · API credits") if provider == "google"
+                              else _tr(lang, "API 额度", "API credits"))
                 section(label + cache_suffix, color, family=provider,
-                        subsection=_tr(lang, "API 额度", "API credits") + cache_suffix, order=1, stale=stale)
+                        subsection=subsection + cache_suffix, order=2 if provider == "google" else 1, stale=stale)
                 for key, zh_name, en_name in (
                     ("promotional_balance", "赠送余额", "Promotional"),
                     ("purchased_balance", "购买余额", "Purchased"),
@@ -3661,13 +3666,13 @@ class AiLimitApp(rumps.App):
         if "google" in services:
             entries = self._widget_google_entries()
             if entries:
-                section("Antigravity", "#fca5a5")
+                section("Antigravity", "#86efac", family="google", subsection="Antigravity")
                 for item in entries:
                     append(item["name"], item["pct"], item.get("disabled", False), reset=item.get("reset"), unknown=item.get("unknown", False))
         if "gemini" in services:
             entries = self._widget_gemini_entries()
             if entries:
-                section("Gemini", "#d8b4fe", self._gemini)
+                section("Gemini App", "#86efac", self._gemini, family="google", subsection="Gemini App", order=1)
                 for item in entries:
                     append(item["name"], item["pct"], item.get("disabled", False), reset=item.get("reset"))
         if "copilot" in services:

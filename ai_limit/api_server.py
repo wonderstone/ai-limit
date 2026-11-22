@@ -67,6 +67,7 @@ from ai_limit.providers import (  # noqa: E402
 )
 from ai_limit.claude_limits import claude_weekly_model_limits, claude_cloud_session_credits  # noqa: E402
 from ai_limit.api_credits import (  # noqa: E402
+    API_CREDIT_BILLING_URLS,
     API_CREDIT_CONTRACT,
     claude_api_credit_legacy,
     live_api_credit_balances,
@@ -631,17 +632,14 @@ def _grok_payload() -> dict[str, Any]:
 def _api_credits_payload() -> dict[str, Any]:
     return {
         "contract": API_CREDIT_CONTRACT,
-        "providers": live_api_credit_balances(timeout=3),
+        "providers": live_api_credit_balances(timeout=5),
     }
 
 
 def _api_credits_timeout_payload() -> dict[str, Any]:
     checked_at = _utc_now()
     providers = {}
-    for provider, billing_url in (
-        ("openai", "https://platform.openai.com/settings/organization/billing/overview"),
-        ("claude", "https://platform.claude.com/settings/billing"),
-    ):
+    for provider, billing_url in API_CREDIT_BILLING_URLS.items():
         providers[provider] = {
             "contract": API_CREDIT_CONTRACT,
             "provider": provider,

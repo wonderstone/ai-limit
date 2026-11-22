@@ -27,6 +27,46 @@ class ProviderPanelTests(unittest.TestCase):
         self.assertEqual([r['name'] for r in blocks[0] if r.get('type')=='subsection'],['Subscription & cloud','API credits'])
         self.assertEqual([r['name'] for r in blocks[1] if r.get('type')=='subsection'],['Codex usage & credits','API credits'])
 
+    def test_google_card_groups_the_three_live_row_sources_in_order(self):
+        app = menubar.AiLimitApp.__new__(menubar.AiLimitApp)
+        app._state = {"lang": "zh", "services": ["google", "gemini"]}
+        app._gemini = {}
+        app._api_credits_v1 = {"google": {"status": "ok", "currency": "NZD", "promotional_balance": 18}}
+        for width, cols in ((420, 1), (640, 2)):
+            with self.subTest(width=width), mock.patch.object(
+                app, "_widget_google_entries", return_value=[{"name": "Antigravity weekly", "pct": 95}]
+            ), mock.patch.object(app, "_widget_gemini_entries", return_value=[{"name": "Gemini weekly", "pct": 99}]):
+                grouped, _ = app._widget_detail_columns(app._widget_detail_rows(), cols, width // cols)
+                blocks = [block for column in grouped for block in column]
+                self.assertEqual([block[0]["name"] for block in blocks], ["Google"])
+                self.assertEqual(
+                    [row["name"] for row in blocks[0] if row.get("type") == "subsection"],
+                    ["Antigravity", "Gemini App", "AI Studio · API 赠金"],
+                )
+                self.assertTrue(any(row.get("value") == "18.00 NZD" for row in blocks[0]))
+
+    def test_google_card_uses_green_frame_border(self):
+        app = menubar.AiLimitApp.__new__(menubar.AiLimitApp)
+        app._state = {"lang": "zh", "services": ["google", "gemini"]}
+        app._gemini = {}
+        app._api_credits_v1 = {"google": {"status": "ok", "currency": "NZD", "promotional_balance": 142.4}}
+        app._widget_panel = _Panel(width=640, height=900)
+        app._widget_content = mock.MagicMock()
+        boxes = []
+        with mock.patch.object(app, "_widget_google_entries", return_value=[{"name": "Antigravity weekly", "pct": 95}]), \
+                mock.patch.object(app, "_widget_gemini_entries", return_value=[]), \
+                mock.patch.object(app, "_widget_alert_rows", return_value=[]), \
+                mock.patch.object(app, "_widget_resize_panel"), \
+                mock.patch.object(app, "_widget_keep_top_visible"), \
+                mock.patch.object(app, "_clear_widget_content"), \
+                mock.patch.object(app, "_widget_add_label", return_value=mock.MagicMock()), \
+                mock.patch.object(app, "_widget_add_progress", return_value=mock.MagicMock()), \
+                mock.patch.object(app, "_widget_add_ring", return_value=mock.MagicMock()), \
+                mock.patch.object(app, "_widget_add_box", side_effect=lambda *args, **kw: boxes.append(kw)):
+            app._render_widget_dashboard()
+        borders = [kw.get("border") for kw in boxes if kw.get("border")]
+        self.assertIn("#2f4538", borders)
+
     def test_provider_is_never_split_between_columns(self):
         app=menubar.AiLimitApp.__new__(menubar.AiLimitApp)
         for count in (1,2):
