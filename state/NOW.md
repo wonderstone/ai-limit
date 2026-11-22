@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-11-15 16:13 NZDT（Codex，总控轮换前核对）
+更新：2026-11-23 01:57 NZDT（Codex）
 
 ## 一句话现状
 
-Air 和 Mini 都已装 0.3.59，仓库都在已推送的 origin/main；两台 API 的 OpenAI 赠送额度和 Claude 都能实时读到。
+Air / Mini 均运行 0.3.62（366）。浮窗已取消 34 行截断；两台实际窗口均同时显示 Gemini 和 Grok 周额度，并显示 OpenAI / Claude API 最近成功读取时间。
 
 ## 当前目标
 

@@ -480,13 +480,15 @@ def _fetch_bound_provider(
             elif isinstance(state.get("success"), dict) and (
                 time.monotonic() - float(state.get("success_monotonic", 0.0))
             ) < API_CREDIT_CACHE_TTL_SECONDS:
-                return _copy_state_payload(
+                view = _copy_state_payload(
                     state,
                     provider=provider,
                     binding=binding,
                     checked_at=checked_at,
                     now_epoch=now_epoch,
                 )
+                view["cache_hit"] = True
+                return view
         if key in _IN_FLIGHT:
             waiter_count = _IN_FLIGHT_WAITERS.get(key, 0)
             if waiter_count >= API_CREDIT_SINGLEFLIGHT_WAITERS_PER_BINDING:
@@ -558,10 +560,14 @@ def _fetch_bound_provider(
         payload = _COLLECTORS[provider](binding, timeout, checked_at)
         payload["checked_at"] = checked_at
         if payload.get("status") in {"ok", "unknown"} and payload.get("binding_status") == "bound":
-            payload["observed_at"] = checked_at
+            # Date the observation when the read completes, alongside the
+            # monotonic cache start, so collection time does not count as age.
+            success_monotonic = time.monotonic()
+            observed_epoch = time.time()
+            payload["observed_at"] = datetime.fromtimestamp(observed_epoch, timezone.utc).isoformat().replace("+00:00", "Z")
             state = {
                 "success": payload,
-                "success_monotonic": time.monotonic(),
+                "success_monotonic": success_monotonic,
                 "failure_count": 0,
                 "retry_after": 0.0,
                 "last_attempt_at": checked_at,
@@ -571,7 +577,7 @@ def _fetch_bound_provider(
                 _remember(key, state)
             return _spendable_view(
                 payload,
-                now_epoch=time.time(),
+                now_epoch=observed_epoch,
                 status=payload["status"],
                 checked_at=checked_at,
                 error_code=payload.get("error_code"),

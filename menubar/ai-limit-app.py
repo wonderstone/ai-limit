@@ -51,6 +51,7 @@ from usage import (
 )
 from ai_limit.claude_limits import claude_weekly_model_limits, claude_cloud_session_credits
 from ai_limit.api_credits import (
+    API_CREDIT_CACHE_TTL_SECONDS,
     CLAUDE_BILLING_URL,
     OPENAI_BILLING_URL,
     claude_api_credit_legacy,
@@ -1383,6 +1384,35 @@ def _api_credit_timestamp(value, lang="en"):
     return parsed.strftime("%Y-%m-%d %H:%M")
 
 
+def _api_credit_observation_age(record, now):
+    # The provider can update checked_at after a failed read while retaining
+    # the original observation. Only observed_at dates the displayed data.
+    stamp = record.get("observed_at")
+    if not isinstance(stamp, str):
+        return None
+    try:
+        observed = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        seconds = (now - observed).total_seconds()
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return seconds if seconds >= 0 else None
+
+
+def _api_credit_relative_age(seconds, lang):
+    if seconds is None:
+        return _tr(lang, "无记录", "None recorded")
+    if seconds < 60:
+        return _tr(lang, "刚刚", "Just now")
+    if seconds < 3600:
+        minutes = int(seconds // 60)
+        return _tr(lang, f"{minutes} 分钟前", f"{minutes}m ago")
+    if seconds < 86400:
+        hours = int(seconds // 3600)
+        return _tr(lang, f"{hours} 小时前", f"{hours}h ago")
+    days = int(seconds // 86400)
+    return _tr(lang, f"{days} 天前", f"{days}d ago")
+
+
 def _api_credit_status_text(record, lang="en"):
     status = str((record or {}).get("status") or "unknown")
     code = str((record or {}).get("error_code") or "")
@@ -2534,6 +2564,10 @@ class AiLimitApp(rumps.App):
         return max(14, sum(max(1, (len(line) + chars_per_line - 1) // chars_per_line) for line in lines) * 14)
 
     def _widget_detail_row_height(self, row, detail_width=None):
+        if row.get("kind") == "freshness":
+            width = detail_width or self._WIDGET_DEFAULT_WIDTH
+            text = f"{row['name']} · {row['value']}"
+            return 4 + self._widget_metadata_text_height(text, width - 8)
         if row.get("kind") == "metadata":
             width = detail_width or self._WIDGET_DEFAULT_WIDTH
             value_height = self._widget_metadata_text_height(row.get("value"), width - 8)
@@ -2849,6 +2883,13 @@ class AiLimitApp(rumps.App):
                         label_w = max(150, row_x + row_width - name_x - 8) if str(item.get("name", "")).startswith("API credits") else 150
                         self._widget_add_label(label, name_x, cy + 2, label_w, 16, size=12, weight="bold", color=item["color"])
                         self._widget_add_box(ring_x, cy + 8, max(30, row_x + row_width - ring_x), 1, "#323238", radius=0)
+                    elif item.get("kind") == "freshness":
+                        row_h = self._widget_detail_row_height(item, row_width)
+                        cy = y(block_top, row_h)
+                        self._widget_add_label(
+                            f"{item['name']} · {item['value']}", name_x, cy + 2, max(1, row_width - 8), row_h - 4,
+                            size=10, weight="medium", color=item["color"], wrap=True,
+                        )
                     elif item.get("kind") == "metadata":
                         row_h = self._widget_detail_row_height(item, row_width)
                         cy = y(block_top, row_h)
@@ -3364,6 +3405,7 @@ class AiLimitApp(rumps.App):
         rows = [
             row for row in self._widget_detail_rows(include_disabled=False)
             if row.get("type") != "section" and not row.get("disabled")
+            and row.get("kind") != "freshness"
         ]
         if not rows:
             return [("AI", "OK", "text", False)]
@@ -3457,7 +3499,6 @@ class AiLimitApp(rumps.App):
         if "claude" in services and self._claude and not self._claude.get("error"):
             section("Claude", "#c4b5fd", self._claude, family="claude",
                     subsection=_tr(lang, "订阅与云端额度", "Subscription & cloud"))
-            append("5h", self._claude.get("5h_left"), reset=self._claude.get("5h_reset"))
             append("weekly", self._claude.get("7d_left"), reset=self._claude.get("7d_reset"))
             for item in self._claude.get("weekly_models") or []:
                 append(f"{item['model']} weekly", item.get("remaining_percent"), reset=item.get("reset_time"))
@@ -3489,6 +3530,7 @@ class AiLimitApp(rumps.App):
                 append(_tr(lang, "云端到期（本地）", "Cloud expiry (local)"), value=expiry_label, kind="credit", color="#c4b5fd")
         api_credits = getattr(self, "_api_credits_v1", None)
         if isinstance(api_credits, dict):
+            now = datetime.datetime.now(datetime.timezone.utc)
             preview_label = getattr(self, "_api_credit_preview_label", None)
             if preview_label:
                 marker = "SYNTHETIC" if "SYNTHETIC" in str(preview_label).upper() else "PREVIEW"
@@ -3502,10 +3544,16 @@ class AiLimitApp(rumps.App):
                     continue
                 # Account bindings and collection diagnostics remain in the
                 # snapshot/API, not the compact main window.
-                cached = record.get("status") == "stale"
-                section(label + (_tr(lang, " · 缓存", " · cached") if cached else ""), color,
-                        family=provider, subsection=_tr(lang, "API 额度", "API credits")
-                        + (_tr(lang, " · 缓存", " · cached") if cached else ""), order=1, stale=cached)
+                status = record.get("status")
+                age = _api_credit_observation_age(record, now)
+                overdue = age is not None and age >= API_CREDIT_CACHE_TTL_SECONDS
+                refresh_failed = (status == "error" or bool(record.get("refresh_error_code"))
+                                  or (status == "stale" and bool(record.get("error_code"))))
+                stale = status == "stale" or overdue or (age is not None and refresh_failed)
+                cached = stale or record.get("cache_hit") is True
+                cache_suffix = _tr(lang, " · 缓存", " · cached") if cached else ""
+                section(label + cache_suffix, color, family=provider,
+                        subsection=_tr(lang, "API 额度", "API credits") + cache_suffix, order=1, stale=stale)
                 for key, zh_name, en_name in (
                     ("promotional_balance", "赠送余额", "Promotional"),
                     ("purchased_balance", "购买余额", "Purchased"),
@@ -3530,6 +3578,22 @@ class AiLimitApp(rumps.App):
                         unknown_expiry = True
                 expiry = min(dates).astimezone().strftime("%Y-%m-%d") if dates and not unknown_expiry else _tr(lang, "未知", "Unknown")
                 append(_tr(lang, "到期（本地）", "Expires (local)"), value=expiry, kind="credit", color=color)
+                freshness = _api_credit_relative_age(age, lang)
+                freshness_color = "#a1a1aa"
+                if refresh_failed:
+                    freshness += _tr(lang, " · 刷新失败", " · Refresh failed")
+                    freshness_color = "#fca5a5"
+                elif overdue:
+                    freshness += _tr(lang, " · 刷新逾期", " · Refresh overdue")
+                    freshness_color = "#fbbf24"
+                elif stale:
+                    freshness_color = _STALE_VALUE_COLOR
+                rows.append({
+                    "name": _tr(lang, "最近成功读取", "Last successful read"),
+                    "value": freshness,
+                    "color": freshness_color,
+                    "kind": "freshness",
+                })
         if "codex" in services:
             entries = self._widget_codex_entries()
             if entries:
@@ -3624,7 +3688,7 @@ class AiLimitApp(rumps.App):
             credits = _grok_credit_text(data)
             if credits:
                 append(_tr(lang, "额外积分", "Extra credits"), value=credits, kind="credit", color="#d4d4d8")
-        return rows[:34]
+        return rows
 
     def _widget_codex_entries(self):
         data = self._codex or {}

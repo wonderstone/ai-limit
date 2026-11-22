@@ -36,7 +36,7 @@ class CloudCreditTests(unittest.TestCase):
     def test_render_keeps_cloud_and_subscription_separate(self):
         rows=self._app(claude_cloud_session_credits(payload()))._widget_detail_rows()
         by_name={r['name']:r for r in rows}
-        self.assertEqual(by_name['5h']['value'],'96%')
+        self.assertNotIn('5h', by_name)
         self.assertEqual(by_name['Cloud credits']['value'],'$248.54 / $250')
         self.assertEqual(by_name['Cloud credits']['kind'],'credit')
         self.assertIn('Cloud expiry (local)',by_name)

@@ -57,6 +57,24 @@ menubar = _load_menubar_module()
 import usage  # noqa: E402  (imported after the GUI stubs are installed)
 
 
+class ProviderVisibilityTests(unittest.TestCase):
+    def test_gemini_and_grok_survive_a_full_dashboard(self):
+        app = menubar.AiLimitApp.__new__(menubar.AiLimitApp)
+        app._state = {"lang": "en", "services": ["codex", "gemini", "grok"]}
+        app._codex = app._gemini = None
+        app._grok = {"left": 69, "window": "weekly"}
+        codex = [{"name": f"Codex quota {i}", "pct": 90, "reset": None} for i in range(35)]
+        gemini = [{"name": "Gemini weekly quota", "pct": 99}]
+        with mock.patch.object(app, "_widget_codex_entries", return_value=codex), \
+                mock.patch.object(app, "_widget_gemini_entries", return_value=gemini):
+            rows = app._widget_detail_rows()
+
+        values = {row["name"]: row["value"] for row in rows if row.get("kind") == "percent"}
+        self.assertEqual(values["Gemini weekly quota"], "99%")
+        self.assertEqual(values["Grok / Weekly"], "69%")
+        self.assertEqual(values["Codex quota 34"], "90%")
+
+
 class _Size:
     def __init__(self, width, height):
         self.width = width

@@ -1,11 +1,11 @@
 # API credit display
 
-The main widget shows **promotional balance, purchased balance, and expiry**
-for each API provider. Expiry dates use the Mac's local timezone. Subscription
-usage remains separate. Account IDs, binding details, totals and observation
-timestamps remain in `api-credit/v1` data, not the main window. Unknown amounts
-are `null`/`Unknown`, never fabricated zeros; stale known values have a cached
-marker in the provider heading.
+The main widget shows each provider’s promotional balance, purchased balance,
+expiry, and time since the last successful read. A failed refresh can leave
+the previous balance on screen with a warning. Unknown amounts appear as
+`Unknown`. Expiry dates use the Mac’s local timezone. Subscription usage has
+its own section. Exact observation timestamps, account IDs, binding details,
+and totals are available in `api-credit/v1`.
 
 ## Local account binding and consent
 

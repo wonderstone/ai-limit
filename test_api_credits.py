@@ -314,6 +314,49 @@ class APICreditTests(unittest.TestCase):
         self.assertIsNone(second["total"])
         self.assertEqual(collect.call_count, 2)
 
+    def test_under_ttl_cache_hit_preserves_observation_and_status(self):
+        self.configure(claude=self.claude_binding())
+        with mock.patch.object(providers, "live_claude_api_credits", return_value=_claude_credit()) as fetch:
+            first = api_credits.live_api_credit_balances(force=True)["claude"]
+            cached = api_credits.live_api_credit_balances()["claude"]
+            forced = api_credits.live_api_credit_balances(force=True)["claude"]
+        self.assertEqual(fetch.call_count, 2)
+        self.assertTrue(cached["cache_hit"])
+        self.assertEqual(cached["status"], first["status"])
+        self.assertEqual(cached["observed_at"], first["observed_at"])
+        self.assertNotIn("cache_hit", first)
+        self.assertNotIn("cache_hit", forced)
+
+    def test_slow_fetch_and_cache_ttl_share_the_completion_time(self):
+        epoch_start = datetime(2026, 11, 22, tzinfo=timezone.utc).timestamp()
+        ttl = api_credits.API_CREDIT_CACHE_TTL_SECONDS
+
+        for provider in ("openai", "claude"):
+            with self.subTest(provider=provider):
+                elapsed = [0.0]
+                binding = api_credits.AccountBinding(provider=provider, profile="fixture", organization_id="org-fixture")
+
+                def collect(bound, _timeout, checked_at):
+                    elapsed[0] += 2.25
+                    return api_credits._base_record(provider, bound, checked_at=checked_at,
+                                                    status="ok", binding_status="bound")
+
+                with mock.patch.dict(api_credits._COLLECTORS, {provider: collect}), mock.patch.object(
+                    api_credits.time, "time", side_effect=lambda: epoch_start + elapsed[0]
+                ), mock.patch.object(api_credits.time, "monotonic", side_effect=lambda: elapsed[0]):
+                    first = api_credits._fetch_bound_provider(provider, binding, force=True, timeout=5)
+                    self.assertEqual(first["observed_at"], "2026-11-22T00:00:02.250000Z")
+                    elapsed[0] = ttl + 2.0
+                    cached = api_credits._fetch_bound_provider(provider, binding, force=False, timeout=5)
+                    self.assertTrue(cached["cache_hit"])
+                    observed = datetime.fromisoformat(cached["observed_at"].replace("Z", "+00:00"))
+                    self.assertEqual(epoch_start + elapsed[0] - observed.timestamp(), ttl - 0.25)
+
+                    elapsed[0] = ttl + 2.25
+                    refreshed = api_credits._fetch_bound_provider(provider, binding, force=False, timeout=5)
+                    self.assertNotIn("cache_hit", refreshed)
+                    self.assertNotEqual(refreshed["observed_at"], cached["observed_at"])
+
     def test_failed_refresh_preserves_cached_unknown_balance_and_cause(self):
         binding = api_credits.AccountBinding(
             provider="claude",

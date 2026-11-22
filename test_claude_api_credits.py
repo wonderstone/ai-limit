@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import unittest
 from unittest import mock
 
@@ -217,6 +218,7 @@ class MenubarTest(unittest.TestCase):
 
     def test_widget_shows_api_credit_in_separate_section(self):
         app = self._app({"5h_left": 34, "7d_left": 67, "5h_reset": None, "7d_reset": None})
+        observed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
         app._api_credits_v1 = {
             "openai": {"status": "unknown", "error_code": "source_unverified", "account_identity": {}, "organization_identity": {}, "grants": None},
             "claude": {
@@ -224,7 +226,7 @@ class MenubarTest(unittest.TestCase):
                 "organization_identity": {"name": "Sample API"}, "currency": "USD",
                 "promotional_balance": 199.99, "purchased_balance": None, "total": 200.0,
                 "grants": [{"name": "Sample grant", "remaining": 199.99, "expires_at": "2099-01-01T00:00:00Z"}],
-                "source_updated_at": None, "observed_at": "2026-10-30T00:00:00Z", "checked_at": "2026-10-30T00:00:00Z",
+                "source_updated_at": None, "observed_at": observed_at, "checked_at": observed_at,
             },
         }
         rows = app._widget_detail_rows()
@@ -257,13 +259,15 @@ class MenubarTest(unittest.TestCase):
         sections = [row["name"] for row in rows if row.get("type") == "section"]
         self.assertTrue(any("SYNTHETIC" in name for name in sections))
         names = [row.get("name") for row in rows]
-        for hidden in ("Account / organization", "Status", "Binding", "Source updated", "Last successful read", "Last checked", "Total"):
+        for hidden in ("Account / organization", "Status", "Binding", "Source updated", "Last checked", "Total"):
             self.assertNotIn(hidden, names)
+        self.assertEqual(names.count("Last successful read"), 2)
         self.assertEqual([row["value"] for row in rows if row.get("name") == "Expires (local)"], ["Unknown", "2099-11-11"])
         self.assertEqual(sum(row.get("name") in {"Promotional", "Purchased", "Expires (local)"} for row in rows), 6)
 
     def test_compact_credit_dates_fit_native_widths(self):
         app = self._app({"5h_left": 34, "7d_left": 67})
+        observed_at = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=10)).isoformat()
         app._api_credits_v1 = {
             "openai": {"status": "unknown", "error_code": "source_unverified", "account_identity": {}, "organization_identity": {}, "grants": None},
             "claude": {
@@ -271,11 +275,11 @@ class MenubarTest(unittest.TestCase):
                 "organization_identity": {"name": "Sample API", "id": "org-1234567890"}, "currency": "USD",
                 "promotional_balance": 199.99, "purchased_balance": None, "total": 200.0,
                 "grants": [{"name": "Sample grant", "remaining": 199.99, "expires_at": "2099-11-11T00:00:00Z"}],
-                "source_updated_at": "2026-10-29T23:58:00Z", "observed_at": "2026-10-30T00:00:00Z", "checked_at": "2026-10-30T00:01:00Z",
+                "source_updated_at": "2026-10-29T23:58:00Z", "observed_at": observed_at, "checked_at": "2026-10-30T00:01:00Z",
             },
         }
 
-        for width in (420, 640):
+        for width in (420, 470, 640):
             with self.subTest(width=width):
                 app._widget_panel = _Panel(width=width, height=900)
                 app._widget_content = mock.MagicMock()
@@ -291,6 +295,59 @@ class MenubarTest(unittest.TestCase):
                 self.assertEqual(expiry[2], menubar.AiLimitApp._WIDGET_WIDE_VALUE_WIDTH)
                 self.assertFalse(any("Chrome/Default" in label[0] for label in labels))
                 self.assertTrue(any(label[0] == "到期（本地）" for label in labels))
+                freshness = [label for label in labels if label[0].startswith("最近成功读取")]
+                self.assertEqual(len(freshness), 2)
+                self.assertTrue(all(label[4]["wrap"] for label in freshness))
+                overdue = next(label for label in freshness if label[0].endswith("刷新逾期"))
+                self.assertEqual(overdue[4]["color"], "#fbbf24")
+                self.assertGreaterEqual(overdue[3], app._widget_metadata_text_height(overdue[0], overdue[2]))
+
+    def test_credit_freshness_uses_observed_at_and_reports_cache_and_failure(self):
+        class FrozenClock(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 11, 22, 10, tzinfo=tz)
+
+        app = self._app(None)
+        cases = (
+            ({"status": "ok"}, 120, "2m ago", "2 分钟前", False, "#a1a1aa"),
+            ({"status": "ok", "cache_hit": True}, 120, "2m ago", "2 分钟前", True, "#a1a1aa"),
+            ({"status": "stale"}, 120, "2m ago", "2 分钟前", True, menubar._STALE_VALUE_COLOR),
+            ({"status": "ok"}, 299, "4m ago", "4 分钟前", False, "#a1a1aa"),
+            ({"status": "ok"}, 300, "5m ago · Refresh overdue", "5 分钟前 · 刷新逾期", True, "#fbbf24"),
+            ({"status": "stale", "error_code": "fetch_failed"}, 3600, "1h ago · Refresh failed", "1 小时前 · 刷新失败", True, "#fca5a5"),
+            ({"status": "unknown", "error_code": "balance_unreported", "refresh_error_code": "fetch_failed"},
+             30, "Just now · Refresh failed", "刚刚 · 刷新失败", True, "#fca5a5"),
+            ({"status": "error", "error_code": "fetch_failed"}, None, "None recorded · Refresh failed", "无记录 · 刷新失败", False, "#fca5a5"),
+            ({"status": "ok", "observed_at": "2026-11-22T09:58:00"}, None, "None recorded", "无记录", False, "#a1a1aa"),
+            ({"status": "ok"}, -60, "None recorded", "无记录", False, "#a1a1aa"),
+        )
+        now = FrozenClock.now(datetime.timezone.utc)
+        with mock.patch.object(menubar.datetime, "datetime", FrozenClock):
+            for lang in ("en", "zh"):
+                app._state["lang"] = lang
+                for data, age, en, zh, cached, color in cases:
+                    with self.subTest(lang=lang, data=data, age=age):
+                        record = {"checked_at": now.isoformat(), "source_updated_at": now.isoformat(), **data}
+                        if age is not None:
+                            record["observed_at"] = (now - datetime.timedelta(seconds=age)).isoformat()
+                        app._api_credits_v1 = {"openai": record, "claude": record}
+                        rows = app._widget_detail_rows()
+                        freshness = [row for row in rows if row.get("kind") == "freshness"]
+                        self.assertEqual([(row["value"], row["color"]) for row in freshness], [(zh if lang == "zh" else en, color)] * 2)
+                        suffix = (" · 缓存" if lang == "zh" else " · cached") if cached else ""
+                        self.assertEqual([row["name"] for row in rows if row.get("type") == "section"],
+                                         ["OpenAI API" + suffix, "Claude API" + suffix])
+
+    def test_credit_freshness_preserves_all_widget_quota_rows(self):
+        app = self._app(None)
+        app._state["services"] = ["codex"]
+        app._codex = {"buckets": [{"display_name": f"Bucket {i}", "remaining_percent": 90} for i in range(40)]}
+        app._api_credits_v1 = {"openai": {"status": "ok"}, "claude": {"status": "ok"}}
+        rows = app._widget_detail_rows()
+        self.assertEqual(len(rows), 51)
+        self.assertEqual(sum(row.get("kind") == "freshness" for row in rows), 2)
+        self.assertEqual(rows[-1]["name"], "Bucket 39")
 
     def test_api_credit_is_never_a_low_quota_alert(self):
         app = self._app({"5h_left": 90, "7d_left": 90})
@@ -331,7 +388,8 @@ class MenubarTest(unittest.TestCase):
             app._render_widget_dashboard()
         widths = dict(labels)
         self.assertEqual(widths["$199.99"], menubar.AiLimitApp._WIDGET_WIDE_VALUE_WIDTH)
-        self.assertEqual(widths["34%"], 58)
+        self.assertNotIn("34%", widths)
+        self.assertEqual(widths["67%"], 58)
 
     def test_console_failure_does_not_hide_chat_quota(self):
         usage = {"five_hour": {"utilization": 66}, "seven_day": {"utilization": 33}}
