@@ -120,5 +120,33 @@ class PlatformBalanceTests(unittest.TestCase):
         self.assertEqual(second['status'], 'unknown');self.assertIsNone(second['purchased_balance'])
         self.assertEqual(fetch.call_count, 1)
 
+    def test_snappy_block_limit_covers_chromium_10mib_and_caps_above_16mib(self):
+        import io
+        from ai_limit._vendor import ccl_simplesnappy
+
+        def varint(n):
+            out = bytearray()
+            while True:
+                b = n & 0x7F
+                n >>= 7
+                out.append(b | (0x80 if n else 0))
+                if not n:
+                    return bytes(out)
+
+        # Build a valid 9.5 MiB Snappy block (exceeds old 8 MiB limit, within Chromium's 10 MiB localStorage cap)
+        size = 9_600_000
+        chunks = [varint(size), b"\x00A"]  # 1-byte literal 'A'
+        rem = size - 1
+        while rem > 0:
+            step = min(64, rem)
+            chunks.append(bytes([((step - 1) << 2) | 2, 1, 0]))  # copy-2 offset=1, len=step
+            rem -= step
+        decompressed = ccl_simplesnappy.decompress(io.BytesIO(b"".join(chunks)))
+        self.assertEqual(len(decompressed), size)
+
+        # Blocks above 16 MiB must still fail closed.
+        with self.assertRaises(ValueError):
+            ccl_simplesnappy.decompress(io.BytesIO(varint(16 * 1024 * 1024 + 1)))
+
 
 if __name__ == '__main__':unittest.main()

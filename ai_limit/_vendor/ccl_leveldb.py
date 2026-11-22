@@ -235,7 +235,7 @@ class LdbFile:
         # 0    1     CompressionType (0 = none, 1 = snappy)
         # 1    4     CRC32
 
-        if handle.offset < 0 or not 0 <= handle.length <= 8 * 1024 * 1024:
+        if handle.offset < 0 or not 0 <= handle.length <= 16 * 1024 * 1024:
             raise ValueError("LevelDB block exceeds local read limit")
         self._f.seek(handle.offset)
         raw_block = self._f.read(handle.length)

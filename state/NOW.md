@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-11-23 08:38 NZDT（Antigravity）
+更新：2026-11-23 09:27 NZDT（Antigravity）
 
 ## 一句话现状
 
-Air / Mini 均已更新至 0.3.64（368）（含菜单栏浮窗与本地 API `127.0.0.1:17655`）；Google 卡片含 Antigravity、Gemini App、AI Studio · API 赠金三栏（已修 `card[3] != 2` 未领取赠金跳过、`granted_at` 解析、绿色边框 `#2f4538` 及 cookie 加载后再起算网络超时），两台均实测返回 `142.4 NZD`（5 笔赠金）。
+Air / Mini 均已更新至 0.3.64（368）（含菜单栏浮窗与本地 API `127.0.0.1:17655`）；Google 卡片含 Antigravity、Gemini App、AI Studio · API 赠金三栏，且已放宽 Chromium LevelDB/Snappy 单块读取上限至 16 MiB（修复 Mini 上 9.21 MiB 块触发的 OpenAI API 刷新失败）；两台实测 OpenAI / Claude / Google 三家 API 额度均正常。
 
 ## 当前目标
 

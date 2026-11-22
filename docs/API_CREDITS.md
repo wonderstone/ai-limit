@@ -98,7 +98,7 @@ bypasses the cache and retry delay and coalesces with an active refresh.
 the latter remains unknown unless the provider supplies it.
 
 Platform storage reads allow at most 64 active data files, 64 MiB total input,
-250,000 records, 64 KiB target values, and 8 MiB decompressed blocks. HTTP
+250,000 records, 64 KiB target values, and 16 MiB decompressed blocks. HTTP
 responses are capped at 1 MiB. Files changed during a read fail closed. The
 vendored CCL helpers retain their MIT notices and have explicit block limits;
 see `ai_limit/_vendor/NOTICE.txt` for pinned sources and local modifications.

@@ -141,7 +141,7 @@ def decompress(data: typing.BinaryIO) -> bytes:
     Same bounds checks as before; consumes the rest of the stream.
     """
     uncompressed_length = read_le_varint(data)
-    if uncompressed_length is None or not 0 <= uncompressed_length <= 8 * 1024 * 1024:
+    if uncompressed_length is None or not 0 <= uncompressed_length <= 16 * 1024 * 1024:
         raise ValueError("Snappy block exceeds local read limit")
 
     src = data.read()
