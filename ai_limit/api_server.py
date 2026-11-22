@@ -632,7 +632,7 @@ def _grok_payload() -> dict[str, Any]:
 def _api_credits_payload() -> dict[str, Any]:
     return {
         "contract": API_CREDIT_CONTRACT,
-        "providers": live_api_credit_balances(timeout=5),
+        "providers": live_api_credit_balances(timeout=7),
     }
 
 

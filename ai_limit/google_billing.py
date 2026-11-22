@@ -103,8 +103,13 @@ def fetch_developer_credits(profile, billing_id, timeout):
     matches = [p for label, p in providers._chromium_profile_cookie_files() if label == profile]
     if len(matches) != 1:
         raise _CollectorError("google_platform_profile_unavailable")
+    try:
+        jar = browser_cookie3.chrome(cookie_file=str(matches[0]), domain_name=".google.com")
+    except Exception as exc:
+        if providers._chrome_keychain_locked([exc]):
+            raise _CollectorError("google_platform_auth_unavailable") from None
+        raise _CollectorError("google_credit_cookie_unavailable") from None
     deadline = time.monotonic() + timeout
-    jar = browser_cookie3.chrome(cookie_file=str(matches[0]), domain_name=".google.com")
     opener = urllib.request.build_opener(_NoRedirect(), urllib.request.HTTPCookieProcessor(jar))
     headers = {"User-Agent": "Mozilla/5.0", "Accept-Language": "en-US"}
 
@@ -117,6 +122,11 @@ def fetch_developer_credits(profile, billing_id, timeout):
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as exc:
             code = "google_platform_auth_unavailable" if exc.code in (401, 403) else "google_credit_fetch_failed"
+            raise _CollectorError(code) from None
+        except TimeoutError:
+            raise _CollectorError("google_credit_timeout") from None
+        except urllib.error.URLError as exc:
+            code = "google_credit_timeout" if isinstance(exc.reason, TimeoutError) else "google_credit_fetch_failed"
             raise _CollectorError(code) from None
         if len(raw) > MAX_RESPONSE_BYTES:
             raise _CollectorError("google_credit_response_limit")
