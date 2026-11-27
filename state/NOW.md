@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-11-23 09:27 NZDT（Antigravity）
+更新：2026-11-28 07:37 NZDT（Jade · mini-codex-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 均已更新至 0.3.64（368）（含菜单栏浮窗与本地 API `127.0.0.1:17655`）；Google 卡片含 Antigravity、Gemini App、AI Studio · API 赠金三栏，且已放宽 Chromium LevelDB/Snappy 单块读取上限至 16 MiB（修复 Mini 上 9.21 MiB 块触发的 OpenAI API 刷新失败）；两台实测 OpenAI / Claude / Google 三家 API 额度均正常。
+Air / Mini 均已安装 0.3.66（370）。Antigravity 周额度耗尽时，CLI 解析器保留其余窗口，停用的五小时窗口标为「不适用」。
 
 ## 当前目标
 

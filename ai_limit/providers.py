@@ -1836,17 +1836,12 @@ def _strip_terminal_control(text: str) -> str:
 
 
 def _duration_text_to_reset_time(value: str, now: datetime.datetime) -> str | None:
-    hours = minutes = seconds = 0
-    for amount, unit in re.findall(r"(\d+)\s*([hms])", value or ""):
-        if unit == "h":
-            hours += int(amount)
-        elif unit == "m":
-            minutes += int(amount)
-        elif unit == "s":
-            seconds += int(amount)
-    if hours == minutes == seconds == 0:
+    units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+    seconds = sum(int(amount) * units[unit]
+                  for amount, unit in re.findall(r"(\d+)\s*([dhms])", value or ""))
+    if seconds == 0:
         return None
-    return _iso_local(now + datetime.timedelta(hours=hours, minutes=minutes, seconds=seconds))
+    return _iso_local(now + datetime.timedelta(seconds=seconds))
 
 
 def _parse_antigravity_cli_usage_text(text: str) -> dict:
@@ -1871,9 +1866,17 @@ def _parse_antigravity_cli_usage_text(text: str) -> dict:
         section = clean[start:end]
         lines = [line.strip() for line in section.splitlines() if line.strip()]
         description = next((line for line in lines if line.startswith("Models within this group:")), None)
+        # With weekly quota exhausted the CLI can replace the entire 5h row
+        # (including its heading) with this message during a paged redraw.
+        disabled_5h = re.search(
+            r"Disabled:\s+You have hit your weekly limit,\s+the 5-hour limit does not currently apply",
+            section, re.IGNORECASE,
+        )
         buckets = []
         for bucket_name, window in (("Weekly Limit", "weekly"), ("Five Hour Limit", "5h")):
             bucket_start = section.rfind(bucket_name)
+            if window == "5h" and disabled_5h:
+                bucket_start = disabled_5h.start()
             if bucket_start < 0:
                 continue
             next_bucket_positions = [
@@ -1883,11 +1886,16 @@ def _parse_antigravity_cli_usage_text(text: str) -> dict:
             ]
             next_bucket_positions = [pos for pos in next_bucket_positions if pos >= 0]
             bucket_end = min(next_bucket_positions) if next_bucket_positions else len(section)
+            if window == "weekly" and disabled_5h and disabled_5h.start() > bucket_start:
+                bucket_end = min(bucket_end, disabled_5h.start())
             bucket_text = section[bucket_start:bucket_end]
             percent_match = re.search(r"(\d+(?:\.\d+)?)%", bucket_text)
             remaining_percent = int(round(float(percent_match.group(1)))) if percent_match else None
-            duration_match = re.search(r"Refreshes in\s+((?:\d+\s*h)?\s*(?:\d+\s*m)?\s*(?:\d+\s*s)?)", bucket_text)
-            disabled = "Disabled:" in bucket_text
+            duration_match = re.search(r"Refreshes in\s+((?:\d+\s*[dhms]\s*)+)", bucket_text)
+            disabled = window == "5h" and disabled_5h is not None
+            if disabled:
+                remaining_percent = None
+                duration_match = None
             buckets.append(
                 {
                     "bucket_id": f"{display_name.lower().replace(' ', '-').replace('&', 'and')}-{window}",
@@ -1951,7 +1959,7 @@ def _antigravity_cli_usage_complete(text: str) -> bool:
         return False
     return all(
         {bucket.get("window") for bucket in group.get("buckets") or []} == {"weekly", "5h"}
-        and all(bucket.get("remaining_percent") is not None for bucket in group.get("buckets") or [])
+        and all(bucket.get("remaining_percent") is not None or bucket.get("disabled") for bucket in group.get("buckets") or [])
         for group in groups
     )
 

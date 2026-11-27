@@ -2755,12 +2755,11 @@ class AiLimitApp(rumps.App):
         return screen if screen is not None else AppKit.NSScreen.mainScreen()
 
     def _widget_height_limit(self):
-        limit = self._WIDGET_MAX_HEIGHT
         screen = self._widget_screen(getattr(self, "_widget_panel", None))
         visible = screen.visibleFrame() if screen is not None else None
         if visible is not None:
-            limit = min(limit, max(self._WIDGET_MIN_HEIGHT, int(visible.size.height) - 32))
-        return limit
+            return max(self._WIDGET_MIN_HEIGHT, int(visible.size.height) - 32)
+        return self._WIDGET_MAX_HEIGHT
 
     def _render_widget_dashboard(self):
         lang = self._state["lang"]
@@ -3405,7 +3404,7 @@ class AiLimitApp(rumps.App):
         rows = [
             row for row in self._widget_detail_rows(include_disabled=False)
             if row.get("type") != "section" and not row.get("disabled")
-            and row.get("kind") != "freshness"
+            and row.get("kind") not in {"freshness", "metadata"}
         ]
         if not rows:
             return [("AI", "OK", "text", False)]
@@ -3468,6 +3467,8 @@ class AiLimitApp(rumps.App):
             suffix = " off" if disabled and self._state["lang"] == "en" else (" 不适用" if disabled else "")
             if value is not None:
                 display_value = f"{value}{suffix}"
+            elif disabled and unknown:
+                display_value = _tr(lang, "不适用", "N/A")
             elif unknown:
                 display_value = _tr(self._state["lang"], "未知", "unknown")
             else:
@@ -3651,12 +3652,7 @@ class AiLimitApp(rumps.App):
                 )
             expiry_label = _runninghub_expiry_label(self._runninghub, lang)
             if expiry_label:
-                append(
-                    _tr(lang, "积分到期（本地）", "Points expire (local)"),
-                    value=expiry_label,
-                    kind="credit",
-                    color="#c4b5fd",
-                )
+                append_metadata(_tr(lang, "积分到期（本地）", "Points expire (local)"), expiry_label, "#c4b5fd")
             append(
                 _tr(lang, "钱包", "Wallet"),
                 value=_fmt_balance_compact(self._runninghub.get("primary") or {}),
@@ -3669,6 +3665,9 @@ class AiLimitApp(rumps.App):
                 section("Antigravity", "#86efac", family="google", subsection="Antigravity")
                 for item in entries:
                     append(item["name"], item["pct"], item.get("disabled", False), reset=item.get("reset"), unknown=item.get("unknown", False))
+            elif (self._google or {}).get("error"):
+                section("Antigravity", "#86efac", family="google", subsection="Antigravity")
+                append_metadata(_tr(lang, "读取状态", "Read status"), _tr(lang, "额度暂时不可用", "Quota unavailable"), "#fbbf24")
         if "gemini" in services:
             entries = self._widget_gemini_entries()
             if entries:

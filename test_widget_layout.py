@@ -386,6 +386,16 @@ class DashboardLayoutTests(unittest.TestCase):
         self.assertEqual(panel.frame().origin.x, -1300)
         self.assertEqual(panel.frame().origin.y + panel.frame().size.height, 800)
 
+    def test_dashboard_grows_with_alerts_until_current_screen_limit(self):
+        app = menubar.AiLimitApp.__new__(menubar.AiLimitApp)
+        screen = mock.Mock()
+        screen.visibleFrame.return_value = _Frame(0, 0, 1400, 1050)
+        app._widget_panel = mock.Mock()
+        app._widget_panel.screen.return_value = screen
+        self.assertEqual(app._widget_height_limit(), 1018)
+        screen.visibleFrame.return_value = _Frame(0, 0, 1000, 720)
+        self.assertEqual(app._widget_height_limit(), 688)
+
     def test_short_content_shrinks_below_old_minimum(self):
         app = menubar.AiLimitApp.__new__(menubar.AiLimitApp)
         panel = _ResizablePanel(height=600)
