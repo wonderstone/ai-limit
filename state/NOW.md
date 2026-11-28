@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-11-29 00:24 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-11-29 00:35 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-已由 `air-antigravity-ai-limit` 接手 Mini 交接的 `0.3.69 (373)` 补丁，并在 AirM4 准备 `0.3.70 (374)` 候选：浮窗与关于菜单补齐版本号显示，Gemini App / Cloudflare / Google AI Studio 遇错改为展示明确读取状态而不再静默消失。待 Tristan 确认后提交推送并同步双机安装。
+Air / Mini 均已对齐 `main`（`3585603`）并安装运行 `0.3.70（374）`（App 与本地 API `/health` 均为 `0.3.70/374`，`/page-sync` 返回 `200`）；浮窗标题栏与关于菜单已显示版本号，Gemini App / Cloudflare / Google AI Studio 遇错显示准确读取状态而不再静默消失。
 
 ## 当前目标
 
@@ -12,12 +12,12 @@
 
 ## 进行中
 
-- `0.3.70 (374)` 候选（含 `0.3.69` 官网读数扩展、界面版本号、Gemini App/Cloudflare/AI Studio 报错可见性修复） / `air-antigravity-ai-limit` / 下一步：完成测试与独立复审后请 Tristan 确认推送与双机安装
+- Mini 端 Chrome Safe Storage 钥匙串放行与登录态核验（恢复 Gemini App / Google AI Studio / Cloudflare 实时读数） / `mini-codex-ai-limit` + 用户 / 下一步：`mini-codex-ai-limit` 配合 Tristan 在 Mini 完成放行并回投核验结果
 - 窗口拖到笔记本屏后不再跳回（0.3.56 已修） / 用户 / 下一步：用户实际拖一次确认
 
 ## 等你拍板
 
-- 是否提交推送 `0.3.70 (374)` 并同步安装到 AirM4 与 Mac mini（以及是否在 Mini 两个 Chrome 配置启用 `browser/page-refresh` 扩展）
+- 是否在 Mini 的两个 Chrome 配置加载 `browser/page-refresh` 扩展（用于 Grok/OpenAI 一键刷新真实账号验收）
 - Mini 上 AIX `feat/venice-provider`（`c39c3d4e4`、`742cf1df5`）未推送也未安装，是否安装
 - 之前误打印过的 Venice key 何时更换（用户说过稍后再换）
 
