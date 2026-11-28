@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "ai-limit \u00b7 Website quota refresh",
+  "version": "1.0.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvlFX8xHBWFXoBrxcLV+3yBAuJrhwYJ/J/XHpELvradda57+ZFoFpSnHMUFa8+T3wX/vXN6uq8fViBLpv6x/H+SP+aLrMzPrfgpFXQ6yKQRk5AHht8/0gEOB2cviKID0oFCnn14T89pXWc2Zl6f5wsQ5/fZBTdPbVAnB0bdwbbU17NK9Khi1gsGbBFyTgXzp+jmfAEQAv62AieR3lzFCQtsX3WzYFhE1oPWV2Ce2y0qvgGyBLGVN6CkHakivo3uDjCAU07XONXWSkQLVFZYnzgSRFMPArDrGOuWlYDBQ/qzHIEU4AzK1/n5nnB8w2baDG9hAbXieFfAvps5Zd1cXVVQIDAQAB",
+  "description": "Read the displayed quota when ai-limit opens the official usage or billing page.",
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "relay.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://grok.com/?_s=usage*",
+        "https://platform.openai.com/settings/organization/billing/overview"
+      ],
+      "js": [
+        "read.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}

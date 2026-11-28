@@ -645,5 +645,135 @@ class CJKUnderPosixLocaleTests(unittest.TestCase):
         self.assertIn("10月01日", text)
 
 
+class WidgetVersionAndDiagnosticsTests(unittest.TestCase):
+    def test_header_renders_version_badge_at_narrow_and_wide_widths(self):
+        expected = f"v{menubar.__version__} ({menubar.__build_version__})"
+        for width in (420, 640):
+            with self.subTest(width=width):
+                app = menubar.AiLimitApp.__new__(menubar.AiLimitApp)
+                app._state = {"lang": "zh", "global": "7d", "services": list(menubar._SERVICES), "widget": True}
+                app._widget_panel = _Panel(width=width, height=680)
+                app._widget_content = mock.MagicMock()
+                app._widget_last_layout_size = None
+                labels = []
+                with mock.patch.object(app, "_widget_detail_rows", return_value=[]), \
+                        mock.patch.object(app, "_widget_alert_rows", return_value=[]), \
+                        mock.patch.object(app, "_widget_resize_panel"), \
+                        mock.patch.object(app, "_widget_keep_top_visible"), \
+                        mock.patch.object(app, "_clear_widget_content"), \
+                        mock.patch.object(
+                            app,
+                            "_widget_add_label",
+                            side_effect=lambda text, x, y, w, h, **kw: labels.append((text, x, y, w, h, kw)),
+                        ):
+                    app._render_widget_dashboard()
+                matches = [item for item in labels if item[0] == expected]
+                self.assertEqual(len(matches), 1)
+                _text, x, y, w, h, kw = matches[0]
+                self.assertGreater(x, 0)
+                self.assertGreaterEqual(y, 0)
+                self.assertLessEqual(x + w, width)
+                self.assertGreater(h, 0)
+                self.assertEqual(kw.get("align"), "right")
+
+    def test_gemini_read_errors_stay_visible_in_google_card(self):
+        cases = (
+            ({"error": "cannot read Chrome cookies: authorization denied"}, "无法访问浏览器钥匙串", "Browser keychain unavailable"),
+            ({"error": "No Google cookies for gemini.google.com in Chrome"}, "无法读取 Gemini 登录状态", "Gemini sign-in unavailable"),
+            ({"error": "temporary timeout"}, "额度暂时不可用", "Quota temporarily unavailable"),
+        )
+        for payload, zh_expected, en_expected in cases:
+            for lang, expected in (("zh", zh_expected), ("en", en_expected)):
+                with self.subTest(error=payload["error"], lang=lang):
+                    app = menubar.AiLimitApp.__new__(menubar.AiLimitApp)
+                    app._state = {"lang": lang, "services": ["google", "gemini"]}
+                    app._claude = app._codex = app._deepseek = app._venice = app._cloudflare = None
+                    app._runninghub = app._copilot = app._grok = app._api_credits_v1 = None
+                    app._google = None
+                    app._gemini = dict(payload)
+                    rows = app._widget_detail_rows()
+                    grouped, _ = app._widget_detail_columns(rows, 1, 400)
+                    blocks = [block for col in grouped for block in col]
+                    self.assertEqual([b[0]["name"] for b in blocks], ["Google"])
+                    self.assertIn("Gemini App", [r["name"] for r in blocks[0] if r.get("type") == "subsection"])
+                    meta = [r for r in blocks[0] if r.get("kind") == "metadata"]
+                    self.assertEqual(meta[0]["value"], expected)
+
+    def test_google_api_credit_failure_codes_show_specific_reason(self):
+        cases = (
+            ("google_credit_cookie_unavailable", "无法读取 Google 浏览器 Cookie", "Google browser cookies unavailable"),
+            ("google_platform_auth_unavailable", "无法读取 Google 登录或钥匙串", "Google sign-in or keychain unavailable"),
+            ("google_platform_profile_unavailable", "无法访问绑定的 Chrome 配置", "Bound Chrome profile unavailable"),
+        )
+        for code, zh_expected, en_expected in cases:
+            for lang, expected in (("zh", zh_expected), ("en", en_expected)):
+                with self.subTest(code=code, lang=lang):
+                    app = menubar.AiLimitApp.__new__(menubar.AiLimitApp)
+                    app._state = {"lang": lang, "services": []}
+                    app._claude = app._codex = app._deepseek = app._venice = app._cloudflare = None
+                    app._runninghub = app._google = app._gemini = app._copilot = app._grok = None
+                    app._api_credits_v1 = {
+                        "google": {
+                            "status": "error",
+                            "error_code": code,
+                            "currency": "NZD",
+                            "promotional_balance": None,
+                            "purchased_balance": None,
+                            "grants": [],
+                        }
+                    }
+                    rows = app._widget_detail_rows()
+                    freshness = [r for r in rows if r.get("kind") == "freshness"]
+                    self.assertEqual(len(freshness), 1)
+                    self.assertIn(expected, freshness[0]["value"])
+                    credits = [r for r in rows if r.get("kind") == "credit"]
+                    self.assertTrue(all(r["value"] in ("未知", "Unknown") for r in credits))
+
+    def test_malformed_page_snapshot_timestamps_do_not_crash_widget_rows(self):
+        app = menubar.AiLimitApp.__new__(menubar.AiLimitApp)
+        app._state = {"lang": "zh", "services": ["grok"]}
+        app._claude = app._codex = app._deepseek = app._venice = app._cloudflare = None
+        app._runninghub = app._google = app._gemini = app._copilot = None
+        app._grok = {
+            "left": 76,
+            "used": 24,
+            "window": "weekly",
+            "page_observed_at": "not-a-timestamp",
+            "reset": "bad-reset",
+        }
+        app._api_credits_v1 = {
+            "openai": {
+                "status": "ok",
+                "currency": "USD",
+                "total": 13.92,
+                "page_snapshot": True,
+                "observed_at": None,
+            }
+        }
+        rows = app._widget_detail_rows()
+        freshness_rows = [r for r in rows if r.get("kind") == "freshness"]
+        self.assertEqual(len(freshness_rows), 2)
+        self.assertIsNone(menubar._page_read_local_time("2026-11-28"))
+        self.assertIsNone(menubar._page_read_local_time(None))
+
+    def test_refresh_static_labels_updates_page_sync_and_version_items(self):
+        app = menubar.AiLimitApp.__new__(menubar.AiLimitApp)
+        app._state = {"lang": "en"}
+        for attr in (
+            "_refresh_item", "_page_sync_item", "_import_page_item",
+            "_codex_dash", "_claude_dash", "_claude_billing_dash", "_openai_billing_dash",
+            "_deepseek_dash", "_venice_dash", "_runninghub_dash", "_cloudflare_dash",
+            "_google_dash", "_gemini_dash", "_copilot_dash", "_grok_dash",
+            "_about_repo", "_about_menu", "_about_ver", "_about_scope",
+            "_about_surfaces", "_about_status", "_quit_item",
+        ):
+            setattr(app, attr, menubar.rumps.MenuItem("init"))
+        with mock.patch.object(app, "_update_login_item_check"), mock.patch.object(app, "_update_widget_item"):
+            app._refresh_static_labels()
+        self.assertEqual(app._page_sync_item.title, "Sync website readings…")
+        self.assertEqual(app._import_page_item.title, "Import copied website reading")
+        self.assertIn(menubar.__build_version__, app._about_ver.title)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -231,10 +231,14 @@ class GrokWidgetTests(unittest.TestCase):
         self.assertEqual([row["provider"] for row in alerts], ["GK"])
         self.assertEqual(app._compact_bar_items(), [("GK", 8, "percent", False)])
 
-    def test_error_hides_rows_and_flags_bar(self):
+    def test_read_failure_keeps_grok_visible_and_flags_bar(self):
         app = self._app({"error": "grok.com session expired"})
 
-        self.assertEqual(app._widget_detail_rows(), [])
+        rows = app._widget_detail_rows()
+        self.assertEqual(rows[0]["name"], "Grok")
+        self.assertEqual(rows[1]["value"], "Quota temporarily unavailable")
+        app._grok["error_code"] = "grok_session_unavailable"
+        self.assertEqual(app._widget_detail_rows()[1]["value"], "Grok sign-in unavailable")
         self.assertEqual(app._compact_bar_items(), [("AI", 0, "percent", True)])
 
 

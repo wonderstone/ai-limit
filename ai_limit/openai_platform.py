@@ -230,6 +230,10 @@ def fetch_credit_grants(profile, organization_id, timeout=5):
         return org, payload
     except PlatformBalanceError:
         raise
+    except PermissionError:
+        raise PlatformBalanceError("platform_profile_access_denied") from None
+    except FileNotFoundError:
+        raise PlatformBalanceError("platform_profile_file_missing") from None
     except Exception:
         raise PlatformBalanceError("platform_session_unavailable") from None
 

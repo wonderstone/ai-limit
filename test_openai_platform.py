@@ -109,7 +109,8 @@ class PlatformBalanceTests(unittest.TestCase):
         self.assertIsNone(result['grants'])
         self.assertIsNone(p.normalize_credit_grants({'total_available': 20})['purchased_balance'])
 
-    def test_revoking_permission_cannot_reuse_cached_balances(self):
+    @mock.patch('ai_limit.page_readings.load', return_value=None)
+    def test_revoking_permission_cannot_reuse_cached_balances(self, _page_reading):
         raw = {'profile': 'Chosen', 'organization_id': 'target-org', 'organization_name': 'Example', 'reuse_platform_session': True}
         payload = {'total_available': 20, 'total_paid_available': 10, 'grants': {'data': []}}
         with mock.patch.object(api_credits, '_profile_config', side_effect=lambda: {'openai': raw}), mock.patch.object(p, 'fetch_credit_grants', return_value=({'title': 'Example'}, payload)) as fetch:

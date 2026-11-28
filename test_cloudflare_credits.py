@@ -134,6 +134,25 @@ class CloudflareMenubarTests(unittest.TestCase):
         self.assertIn("额度: $25.00", app._widget_text_body())
         self.assertIn("cloudflare", menubar._SERVICES)
 
+    def test_widget_shows_cloudflare_read_error_instead_of_hiding(self):
+        cases = (
+            ({"error": "Chrome Canary/Default: HTTP 403: Cloudflare session expired"}, "Cloudflare 登录已过期", "Cloudflare sign-in expired"),
+            ({"error": "cannot read Chrome cookies: authorization denied"}, "无法访问浏览器钥匙串", "Browser keychain unavailable"),
+            ({"error": "upstream 502"}, "额度暂时不可用", "Quota temporarily unavailable"),
+        )
+        for payload, zh_expected, en_expected in cases:
+            for lang, expected in (("zh", zh_expected), ("en", en_expected)):
+                with self.subTest(error=payload["error"], lang=lang):
+                    app = menubar.AiLimitApp.__new__(menubar.AiLimitApp)
+                    app._state = {"lang": lang, "global": "7d", "services": ["cloudflare"], "widget": True}
+                    app._claude = app._codex = app._deepseek = app._venice = app._runninghub = None
+                    app._google = app._gemini = app._copilot = app._grok = app._api_credits_v1 = None
+                    app._cloudflare = dict(payload)
+                    rows = app._widget_detail_rows()
+                    self.assertEqual(rows[0]["name"], "Cloudflare")
+                    self.assertEqual(rows[1]["kind"], "metadata")
+                    self.assertEqual(rows[1]["value"], expected)
+
 
 if __name__ == "__main__":
     unittest.main()

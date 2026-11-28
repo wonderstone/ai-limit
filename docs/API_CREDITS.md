@@ -125,3 +125,37 @@ Cloud-credit JSON is a snapshot: consumers caching it must re-evaluate
 `expires_at`. `spendable` is false for locked/expired/unknown or exhausted
 credit. Locked credit has `remaining: null`; `reported_remaining` preserves
 the provider's raw amount for diagnostics without claiming it is usable.
+
+## Sync the figures displayed on the official page
+
+Choose **Sync website readings…** in the Mini menu bar to open the local setup
+page. On the bound Chrome profile, refresh the official Grok Usage or OpenAI
+Billing overview, click the saved **Copy quota** bookmark and choose **Import
+copied website reading** in ai-limit. Importing opts that provider into page
+snapshots on this Mac. The bookmark supports the English pages and reads the
+visible usage or balance text. Only confirmed local imports change the files.
+The local API remains read-only.
+
+Grok supplies the weekly percentage used and the reset instant. ai-limit derives
+the remaining percentage and stops showing that allowance once the week ends.
+OpenAI supplies the displayed USD total and, when shown, the next expiration
+date. Promotional and purchased breakdowns stay unknown for this source.
+Both consumers preserve the page observation time across refreshes. To update
+the values, repeat the copy and import steps after refreshing the official page.
+Local files are stored under the ai-limit configuration directory as
+`page-grok.json` and `page-openai.json`. Removing the corresponding file
+restores the previous collector on the next read.
+
+### Refresh from the menu bar
+
+The Mini app opens Grok Usage and OpenAI Billing in their bound Chrome profiles
+on a manual refresh when a matching website snapshot exists. Load the bundled
+`browser/page-refresh` extension once in each profile. Automatic timer ticks
+continue to display the latest verified reading without opening tabs. The local
+quota API shares those readings.
+
+The extension reads rendered labels on the two allowlisted pages. A one-time
+request, the existing account binding and the extension origin are checked by
+a temporary loopback receiver on port 17656. Each click has a 30-second budget.
+An unavailable page or extension leaves the previous observation time intact.
+The other providers use their existing collectors.

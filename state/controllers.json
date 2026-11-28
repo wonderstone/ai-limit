@@ -11,6 +11,17 @@
       "note": "维护 ai-limit 和本地验收",
       "project": "ai-limit",
       "last_seen": "2026-11-28T07:24:10.222967+13:00"
+    },
+    {
+      "id": "air-antigravity-ai-limit",
+      "joined_at": "2026-11-29T00:05:13.090988+13:00",
+      "owns": [],
+      "host": "air",
+      "app": "antigravity",
+      "session": "ai-limit 总控",
+      "note": "Antigravity 端 ai-limit 总控，协助维护与跨端协同",
+      "project": "ai-limit",
+      "last_seen": "2026-11-29T00:05:13.090988+13:00"
     }
   ]
 }

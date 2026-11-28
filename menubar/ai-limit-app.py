@@ -49,6 +49,7 @@ from usage import (
     latest_codex_rate_limits,
     epoch_to_local,
 )
+from ai_limit.version import __build_version__
 from ai_limit.claude_limits import claude_weekly_model_limits, claude_cloud_session_credits
 from ai_limit.api_credits import (
     API_CREDIT_CACHE_TTL_SECONDS,
@@ -1024,6 +1025,7 @@ def _fetch_grok(lang):
         _ts, data = live_grok_usage()
         summary = data.get("summary") or {}
         return {
+            **({"page_observed_at": _ts.isoformat()} if data.get("page_snapshot") else {}),
             "left": summary.get("remaining_percent"),
             "used": summary.get("used_percent"),
             "reset": summary.get("reset_time"),
@@ -1035,7 +1037,9 @@ def _fetch_grok(lang):
             "source": data.get("source") or "grok.com GrokBuildBilling/GetGrokCreditsConfig",
         }
     except GrokAuthError as e:
-        return _error_result(e)
+        result = _error_result(e)
+        result.setdefault("error_code", getattr(e, "error_code", None) or "grok_session_unavailable")
+        return result
     except GrokUsageError as e:
         return _error_result(e)
     except (socket.timeout, TimeoutError):
@@ -1398,6 +1402,63 @@ def _api_credit_observation_age(record, now):
     return seconds if seconds >= 0 else None
 
 
+def _app_version_badge():
+    return f"v{__version__} ({__build_version__})"
+
+
+def _api_credit_failure_label(record, lang):
+    codes = {record.get("error_code"), record.get("refresh_error_code")}
+    if "platform_profile_access_denied" in codes:
+        return _tr(lang, "浏览器数据访问被拒绝", "Browser data access denied")
+    if "platform_profile_file_missing" in codes:
+        return _tr(lang, "浏览器配置数据缺失", "Browser profile data missing")
+    if "page_reading_invalid" in codes:
+        return _tr(lang, "官网读数无效", "Saved website reading invalid")
+    if "account_mismatch" in codes:
+        return _tr(lang, "账号与绑定不一致", "Account differs from binding")
+    if "google_credit_cookie_unavailable" in codes:
+        return _tr(lang, "无法读取 Google 浏览器 Cookie", "Google browser cookies unavailable")
+    if "google_platform_auth_unavailable" in codes:
+        return _tr(lang, "无法读取 Google 登录或钥匙串", "Google sign-in or keychain unavailable")
+    if "google_platform_profile_unavailable" in codes:
+        return _tr(lang, "无法访问绑定的 Chrome 配置", "Bound Chrome profile unavailable")
+    if "google_credit_timeout" in codes:
+        return _tr(lang, "读取超时", "Read timed out")
+    if "platform_session_unavailable" in codes:
+        return _tr(lang, "无法读取官网登录状态", "Website sign-in unavailable")
+    return _tr(lang, "刷新失败", "Refresh failed")
+
+
+def _gemini_error_label(data, lang):
+    err = str((data or {}).get("error") or "").lower()
+    if (data or {}).get("browser_key_unavailable") or (data or {}).get("keychain_locked") or "authorization denied" in err:
+        return _tr(lang, "无法访问浏览器钥匙串", "Browser keychain unavailable")
+    if any(token in err for token in ("no google cookies", "cookie", "sign in", "401", "403", "登录")):
+        return _tr(lang, "无法读取 Gemini 登录状态", "Gemini sign-in unavailable")
+    return _tr(lang, "额度暂时不可用", "Quota temporarily unavailable")
+
+
+def _cloudflare_error_label(data, lang):
+    err = str((data or {}).get("error") or "").lower()
+    if (data or {}).get("browser_key_unavailable") or (data or {}).get("keychain_locked") or "authorization denied" in err:
+        return _tr(lang, "无法访问浏览器钥匙串", "Browser keychain unavailable")
+    if any(token in err for token in ("session expired", "403", "401", "sign in", "cookie", "登录")):
+        return _tr(lang, "Cloudflare 登录已过期", "Cloudflare sign-in expired")
+    return _tr(lang, "额度暂时不可用", "Quota temporarily unavailable")
+
+
+def _page_read_local_time(stamp):
+    if not isinstance(stamp, str) or not stamp.strip():
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(stamp.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            return None
+        return dt.astimezone().strftime("%Y-%m-%d %H:%M %Z")
+    except (ValueError, TypeError, OSError):
+        return None
+
+
 def _api_credit_relative_age(seconds, lang):
     if seconds is None:
         return _tr(lang, "无记录", "None recorded")
@@ -1717,7 +1778,7 @@ class AiLimitApp(rumps.App):
             callback=lambda _: webbrowser.open(_PROJECT_URL),
         )
         self._about_ver    = _disable(rumps.MenuItem(
-            f"版本：ai-limit {__version__}" if lang == "zh" else f"Version: ai-limit {__version__}"
+            f"版本：ai-limit {__version__} ({__build_version__})" if lang == "zh" else f"Version: ai-limit {__version__} ({__build_version__})"
         ))
         self._about_scope  = _disable(rumps.MenuItem(
             "监控：Claude / CodeX / DeepSeek / Venice / RunningHub / Cloudflare / Google / Gemini App / Copilot / Grok" if lang == "zh" else "Monitors: Claude / CodeX / DeepSeek / Venice / RunningHub / Cloudflare / Google / Gemini App / Copilot / Grok"
@@ -1740,9 +1801,20 @@ class AiLimitApp(rumps.App):
             callback=rumps.quit_application,
         )
 
+        self._page_sync_item = rumps.MenuItem(
+            _tr(lang, "同步官网读数…", "Sync website readings…"),
+            callback=self._page_sync_help,
+        )
+        self._import_page_item = rumps.MenuItem(
+            _tr(lang, "导入已复制的官网读数", "Import copied website reading"),
+            callback=self._import_page_reading,
+        )
+
         self.menu = [
             self._widget_item,
             self._refresh_item,
+            self._page_sync_item,
+            self._import_page_item,
             None,
             self._mode_menu,
             self._lang_menu,
@@ -1963,6 +2035,10 @@ class AiLimitApp(rumps.App):
         """
         lang = self._state["lang"]
         services = self._state.get("services") or list(_SERVICES)
+        site_results = {}
+        if force_api_refresh:
+            from ai_limit.page_refresh import refresh
+            site_results = refresh(["openai"] + (["grok"] if "grok" in services else []))
         jobs = {"api_credits_v1": lambda: _fetch_api_credit_balances(force=force_api_refresh)}
         for name, fetch in (
             ("claude", _fetch_claude), ("codex", _fetch_codex), ("deepseek", _fetch_deepseek),
@@ -1979,6 +2055,10 @@ class AiLimitApp(rumps.App):
                     value = future.result()
                 except Exception:
                     continue  # keep the last good value for this provider
+                if futures[future] == "grok" and site_results.get("grok") is False and value:
+                    value["page_sync_failed"] = True
+                if futures[future] == "api_credits_v1" and site_results.get("openai") is False and value and "openai" in value:
+                    value["openai"]["page_sync_failed"] = True
                 self._queue_pending(futures[future], value)
 
     def _queue_pending(self, name, value):
@@ -2345,7 +2425,7 @@ class AiLimitApp(rumps.App):
             AppKit.NSBackingStoreBuffered,
             False,
         )
-        panel.setTitle_("AI Limit")
+        panel.setTitle_(f"AI Limit v{__version__}")
         # Remember where the user put the window across launches.
         if hasattr(panel, "setFrameAutosaveName_"):
             panel.setFrameAutosaveName_("AiLimitWidget")
@@ -2811,8 +2891,20 @@ class AiLimitApp(rumps.App):
 
         top = self._WIDGET_TOP_MARGIN
         inner_w = max(1, content_w - margin * 2)
+        version_badge = _app_version_badge()
         if content_w < 470:
-            self._widget_add_label("AI Limit", margin, y(top, 24), inner_w, 24, size=21, weight="bold")
+            self._widget_add_label("AI Limit", margin, y(top, 24), 130, 24, size=21, weight="bold")
+            self._widget_add_label(
+                version_badge,
+                margin + 136,
+                y(top + 5, 16),
+                max(80, inner_w - 136),
+                16,
+                size=11,
+                weight="medium",
+                color="#8e8e93",
+                align="right",
+            )
             if credit_summary:
                 self._widget_add_label(
                     credit_summary,
@@ -2828,6 +2920,17 @@ class AiLimitApp(rumps.App):
             self._widget_add_label("AI Limit", margin, y(top, 26), 170, 26, size=22, weight="bold")
             right_x = max(margin + 180, content_w - margin - 220)
             right_w = max(120, content_w - margin - right_x)
+            self._widget_add_label(
+                version_badge,
+                right_x,
+                y(top + 6, 16),
+                right_w,
+                16,
+                size=11,
+                weight="medium",
+                color="#8e8e93",
+                align="right",
+            )
             if credit_summary:
                 self._widget_add_label(
                     credit_summary,
@@ -3560,10 +3663,13 @@ class AiLimitApp(rumps.App):
                               else _tr(lang, "API 额度", "API credits"))
                 section(label + cache_suffix, color, family=provider,
                         subsection=subsection + cache_suffix, order=2 if provider == "google" else 1, stale=stale)
-                for key, zh_name, en_name in (
+                balance_rows = (
                     ("promotional_balance", "赠送余额", "Promotional"),
                     ("purchased_balance", "购买余额", "Purchased"),
-                ):
+                )
+                if record.get("page_snapshot"):
+                    balance_rows = (("total", "官网总余额", "Website balance"),)
+                for key, zh_name, en_name in balance_rows:
                     append(_tr(lang, zh_name, en_name),
                            value=_api_credit_money(record.get(key), record.get("currency"), lang),
                            kind="credit", color=color)
@@ -3583,19 +3689,30 @@ class AiLimitApp(rumps.App):
                     except (ValueError, TypeError):
                         unknown_expiry = True
                 expiry = min(dates).astimezone().strftime("%Y-%m-%d") if dates and not unknown_expiry else _tr(lang, "未知", "Unknown")
-                append(_tr(lang, "到期（本地）", "Expires (local)"), value=expiry, kind="credit", color=color)
+                if record.get("page_snapshot"):
+                    expiry = record.get("next_expiry")
+                if expiry:
+                    append(_tr(lang, "到期（本地）", "Expires (local)"), value=expiry, kind="credit", color=color)
                 freshness = _api_credit_relative_age(age, lang)
                 freshness_color = "#a1a1aa"
                 if refresh_failed:
-                    freshness += _tr(lang, " · 刷新失败", " · Refresh failed")
+                    freshness += " · " + _api_credit_failure_label(record, lang)
                     freshness_color = "#fca5a5"
+                elif record.get("page_snapshot"):
+                    observed_text = _page_read_local_time(record.get("observed_at"))
+                    if observed_text:
+                        freshness = f"{observed_text} · {freshness}"
                 elif overdue:
                     freshness += _tr(lang, " · 刷新逾期", " · Refresh overdue")
                     freshness_color = "#fbbf24"
                 elif stale:
                     freshness_color = _STALE_VALUE_COLOR
+                if record.get("page_sync_failed"):
+                    freshness += _tr(lang, " · 官网同步失败", " · Website sync failed")
+                    freshness_color = "#fca5a5"
                 rows.append({
-                    "name": _tr(lang, "最近成功读取", "Last successful read"),
+                    "name": (_tr(lang, "官网最近读取", "Website last read") if record.get("page_snapshot")
+                             else _tr(lang, "最近成功读取", "Last successful read")),
                     "value": freshness,
                     "color": freshness_color,
                     "kind": "freshness",
@@ -3638,6 +3755,13 @@ class AiLimitApp(rumps.App):
                 kind="balance",
                 color="#fb923c",
             )
+        elif "cloudflare" in services and (self._cloudflare or {}).get("error"):
+            section("Cloudflare", "#fb923c")
+            append_metadata(
+                _tr(lang, "读取状态", "Read status"),
+                _cloudflare_error_label(self._cloudflare, lang),
+                "#fbbf24",
+            )
         if "runninghub" in services and self._runninghub and not self._runninghub.get("error"):
             section("RunningHub", "#c4b5fd", self._runninghub)
             # Since the 2026-11 membership upgrade, points pay for platform
@@ -3674,6 +3798,13 @@ class AiLimitApp(rumps.App):
                 section("Gemini App", "#86efac", self._gemini, family="google", subsection="Gemini App", order=1)
                 for item in entries:
                     append(item["name"], item["pct"], item.get("disabled", False), reset=item.get("reset"))
+            elif (self._gemini or {}).get("error"):
+                section("Gemini App", "#86efac", self._gemini, family="google", subsection="Gemini App", order=1)
+                append_metadata(
+                    _tr(lang, "读取状态", "Read status"),
+                    _gemini_error_label(self._gemini, lang),
+                    "#fbbf24",
+                )
         if "copilot" in services:
             entries = self._widget_copilot_entries()
             if entries:
@@ -3686,12 +3817,35 @@ class AiLimitApp(rumps.App):
             append(
                 "Grok / Monthly" if data.get("window") == "monthly" else "Grok / Weekly",
                 data.get("left"),
-                reset=_fmt_copilot_reset(data.get("reset"), lang),
+                reset=None if data.get("page_observed_at") else _fmt_copilot_reset(data.get("reset"), lang),
                 unknown=data.get("left") is None,
             )
+            if data.get("page_observed_at"):
+                reset_text = _page_read_local_time(data.get("reset"))
+                if reset_text:
+                    append_metadata(_tr(lang, "周额度重置", "Weekly reset"), reset_text, "#d4d4d8")
+                age = _api_credit_observation_age({"observed_at": data["page_observed_at"]}, datetime.datetime.now(datetime.timezone.utc))
+                observed_text = _page_read_local_time(data.get("page_observed_at"))
+                rel_age = _api_credit_relative_age(age, lang)
+                rows.append({"kind": "freshness", "name": _tr(lang, "官网最近读取", "Website last read"),
+                             "value": f"{observed_text} · {rel_age}" if observed_text else rel_age, "color": "#a1a1aa"})
+            if data.get("page_sync_failed"):
+                append_metadata(_tr(lang, "读取状态", "Read status"), _tr(lang, "官网同步失败", "Website sync failed"), "#fca5a5")
             credits = _grok_credit_text(data)
             if credits:
                 append(_tr(lang, "额外积分", "Extra credits"), value=credits, kind="credit", color="#d4d4d8")
+        elif "grok" in services and (self._grok or {}).get("error"):
+            section("Grok", "#d4d4d8")
+            code = self._grok.get("error_code")
+            if code == "grok_session_unavailable":
+                message = _tr(lang, "无法读取 Grok 登录状态", "Grok sign-in unavailable")
+            elif code == "grok_profile_unavailable":
+                message = _tr(lang, "无法访问绑定的 Chrome 配置", "Bound Chrome profile unavailable")
+            elif self._grok.get("browser_key_unavailable"):
+                message = _tr(lang, "无法访问浏览器钥匙串", "Browser keychain unavailable")
+            else:
+                message = _tr(lang, "额度暂时不可用", "Quota temporarily unavailable")
+            append_metadata(_tr(lang, "读取状态", "Read status"), message, "#fbbf24")
         return rows
 
     def _widget_codex_entries(self):
@@ -4123,6 +4277,10 @@ class AiLimitApp(rumps.App):
         """语言切换后，更新所有不依赖数据的菜单文字。"""
         lang = self._state["lang"]
         self._refresh_item.title = _tr(lang, "立即刷新", "Refresh now")
+        if hasattr(self, "_page_sync_item"):
+            self._page_sync_item.title = _tr(lang, "同步官网读数…", "Sync website readings…")
+        if hasattr(self, "_import_page_item"):
+            self._import_page_item.title = _tr(lang, "导入已复制的官网读数", "Import copied website reading")
         self._codex_dash.title  = _tr(lang, "打开 CodeX 分析页", "Open CodeX analytics")
         self._claude_dash.title = _tr(lang, "打开 Claude 用量页", "Open Claude usage")
         self._claude_billing_dash.title = _tr(lang, "打开 Claude API 账单页", "Open Claude API billing")
@@ -4141,8 +4299,8 @@ class AiLimitApp(rumps.App):
             f"Project (ai-limit {__version__})",
         )
         self._about_ver.title = _tr(lang,
-            f"版本：ai-limit {__version__}",
-            f"Version: ai-limit {__version__}",
+            f"版本：ai-limit {__version__} ({__build_version__})",
+            f"Version: ai-limit {__version__} ({__build_version__})",
         )
         self._about_scope.title = _tr(lang,
             "监控：Claude / CodeX / DeepSeek / Venice / RunningHub / Cloudflare / Google / Gemini App / Copilot / Grok",
@@ -4267,6 +4425,21 @@ class AiLimitApp(rumps.App):
         self._svc_menu.title = _tr(lang, f"监控服务（{summary}）", f"Services ({summary})")
 
     # ── 立即刷新 ──────────────────────────────────────────────────────────────
+
+    def _page_sync_help(self, _):
+        webbrowser.open("http://127.0.0.1:17655/page-sync")
+
+    def _import_page_reading(self, _):
+        from ai_limit.page_readings import save
+        raw = AppKit.NSPasteboard.generalPasteboard().stringForType_(AppKit.NSPasteboardTypeString)
+        try:
+            if not raw or len(raw) > 4096:
+                raise ValueError("Expected a copied website reading")
+            save(json.loads(str(raw)))
+        except (ValueError, TypeError, KeyError, OSError):
+            rumps.alert(_tr(self._state["lang"], "无法导入：请核对官网读数和账号", "Check the copied website reading and account"))
+            return
+        self._start_background_refresh(force_api_refresh=False)
 
     def _force_refresh(self, _):
         _clear_all_caches()

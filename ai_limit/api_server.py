@@ -616,6 +616,7 @@ def _grok_payload() -> dict[str, Any]:
             "available": True,
             "observed_at": observed_at.isoformat().replace("+00:00", "Z"),
             "source": data.get("source") or "grok.com",
+            **({"page_snapshot": True} if data.get("page_snapshot") else {}),
             "window": summary.get("window") or data.get("period_type"),
             "remaining_percent": summary.get("remaining_percent"),
             "used_percent": summary.get("used_percent"),
@@ -735,6 +736,16 @@ class Handler(BaseHTTPRequestHandler):
         params = parse_qs(parsed.query)
         allow_app_server = _as_bool((params.get("allow_app_server") or [None])[0])
 
+        if parsed.path == "/page-sync":
+            from pathlib import Path
+            body = Path(__file__).with_name("page_sync.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if parsed.path == "/health":
             self._write_json({"module": "ai-limit-local-api", "status": "ready", "observed_at": _utc_now(),
                               "version": __version__, "build": __build_version__})

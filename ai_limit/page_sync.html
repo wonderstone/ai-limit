@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ai-limit · 同步官网读数</title>
+<style>body{max-width:44em;margin:8vh auto;padding:0 1.4em;font:16px/1.65 system-ui;color:#242a32}a{color:#075973}li{margin:.7em 0}small{color:#4b5260}</style>
+<h1>同步官网读数 · Sync website readings</h1>
+<p>在绑定的 Chrome 配置中安装 ai-limit 官网读数扩展后，点菜单栏「立即刷新」会打开两个官网页面，读取本次显示的数据。登录或读取失败时，仍可用下面的手动方式。<br><small>With the ai-limit extension enabled in the bound Chrome profiles, Refresh now opens the two official pages and reads the new figures.</small></p>
+<ol>
+<li>将 <a id="bookmark" draggable="true">复制额度到 ai-limit · Copy quota</a> 拖到 Chrome 书签栏。<br><small>Drag this link to the Chrome bookmarks bar in each bound profile.</small></li>
+<li>刷新 <a href="https://grok.com/?_s=usage">Grok Usage</a> 或 <a href="https://platform.openai.com/settings/organization/billing/overview">OpenAI Billing</a>。等数值出现，在官网页面上点刚保存的书签。<br><small>Refresh the official page, wait for the figures, then click the bookmark on that page.</small></li>
+<li>在 ai-limit 菜单点「导入已复制的官网读数」。每个页面单独导入。<br><small>Select “Import copied website reading” in ai-limit. Repeat for the other page.</small></li>
+</ol>
+<p>浮窗和本地 API 共享最近一次导入。官网数值变化后，请重复第 2、3 步。<br><small>The widget and local API share the last imported reading. Repeat steps 2 and 3 to update it.</small></p>
+<script>
+async function copyQuota() {
+  try {
+    const source = location.origin + location.pathname;
+    const reading = {format: "ai-limit.page/v1", observed_at: new Date().toISOString()};
+    if (source === "https://grok.com/" && new URLSearchParams(location.search).get("_s") === "usage") {
+      const heading = [...document.querySelectorAll("h1,h2,h3,h4")].find(x => /^(Weekly Premium Limit|每周高级限额|每周高级限制)$/i.test(x.innerText.trim()));
+      const who = [...document.querySelectorAll("button[aria-label]")].find(x=>x.getAttribute("aria-label").startsWith("Account menu for "));
+      if (!heading) throw Error();
+      let block = heading;
+      let m;
+      for(let i=0;i<5 && block && !m;i++,block=block.parentElement)
+        m = block.innerText.match(/(\d+(?:\.\d+)?)%\s+used\s+Resets\s+([A-Za-z]+ \d{1,2}, \d{4}) at (\d{1,2}:\d{2} [AP]M)/i);
+      if (!m) throw Error();
+      const reset = new Date(m[2]+" "+m[3]);
+      Object.assign(reading, {provider:"grok",source:"https://grok.com/?_s=usage",
+        account:who?.getAttribute("aria-label").slice("Account menu for ".length).split(",")[0].trim() || prompt("用量页面显示的账号 / Account shown on this page"),
+        used_percent:Number(m[1]),reset_time:reset.toISOString()});
+    } else if (source === "https://platform.openai.com/settings/organization/billing/overview") {
+      const lines = document.body.innerText.split(/\n/).map(s=>s.trim()).filter(Boolean);
+      const idx=lines.findIndex(s=>/^(API credit balance|API 额度余额|API 信用余额)$/i.test(s));
+      const amount=idx<0?null:/^\$(-?[\d,]+\.\d{2})$/.exec(lines[idx+1]||"");
+      const org = [...document.querySelectorAll('button')].find(b=>/\bOrganization\s*$/.test(b.innerText.trim()) || /\bOrganization\s*$/.test(b.getAttribute("aria-label")||""));
+      if (!amount) throw Error();
+      const account = org?.innerText.split(/\n/).map(s=>s.trim()).filter(s=>s && s!=="Organization").pop() || prompt("账单页面显示的组织名称 / Organization shown on this page");
+      if (!account) throw Error();
+      const expiry=lines.join(" ").match(/Next expiration:\s*\$[\d,.]+\s+on\s+([A-Za-z]+ \d{1,2}, \d{4})/i);
+      if(expiry){const date=new Date(expiry[1]+" 12:00:00 GMT");if(!isNaN(date))reading.next_expiry=date.toISOString().slice(0,10);}
+      Object.assign(reading,{provider:"openai",source,account,total:Number(amount[1].replace(/,/g,"")),currency:"USD"});
+    } else throw Error();
+    const result = JSON.stringify(reading);
+    try { await navigator.clipboard.writeText(result); alert("已复制 · Select Import copied website reading in ai-limit"); }
+    catch { prompt("复制以下读数，再从 ai-limit 导入 · Copy this reading", result); }
+  } catch { alert("未识别当前官网页面、账号或数值。请打开英文 Usage / Billing Overview 页面并等待加载。"); }
+}
+document.querySelector("#bookmark").href="javascript:"+encodeURIComponent("void ("+copyQuota.toString()+")()");
+</script>

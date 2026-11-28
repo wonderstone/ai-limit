@@ -3573,6 +3573,10 @@ def _load_grok_cookies():
             path for path in cookie_files
             if (path.parent.parent if path.parent.name == "Network" else path.parent).name == selected_profile
         ]
+        if not cookie_files:
+            error = GrokAuthError(t("无法访问已绑定的 Grok 浏览器配置", "Bound Grok browser profile unavailable"))
+            error.error_code = "grok_profile_unavailable"
+            raise error
     loaders = [
         (f"Chrome/{(path.parent.parent if path.parent.name == 'Network' else path.parent).name}", lambda path=path: browser_cookie3.chrome(cookie_file=str(path), domain_name="grok.com"))
         for path in cookie_files
@@ -3614,6 +3618,14 @@ def has_grok_cookies() -> bool:
 def live_grok_usage(timeout: int = CLAUDE_WEB_TIMEOUT_SEC):
     import urllib.error
     import urllib.request
+
+    from ai_limit.page_readings import grok_snapshot
+    try:
+        snapshot = grok_snapshot()
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise GrokUsageError("Saved Grok reading unavailable; sync the official usage page") from exc
+    if snapshot is not None:
+        return snapshot
 
     cookies = _load_grok_cookies()
     req = urllib.request.Request(

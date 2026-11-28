@@ -717,6 +717,24 @@ def live_api_credit_balances(*, force: bool = False, timeout: int = API_CREDIT_F
                     organization_name=_clean_text(raw.get("organization_name")),
                     platform_session_allowed=raw.get("reuse_platform_session") is True,
                 )
+            if provider == "openai":
+                from ai_limit.page_readings import load
+                try:
+                    saved = load(provider, PROFILE_CONFIG_PATH.parent)
+                except (ValueError, TypeError, OSError, KeyError):
+                    return _base_record(provider, binding, checked_at=checked_at, status="error", error_code="page_reading_invalid")
+                if saved is not None:
+                    reading, identity = saved
+                    if identity != [binding.profile, binding.organization_id, binding.organization_name]:
+                        return _base_record(provider, binding, checked_at=checked_at, status="error", error_code="account_mismatch")
+                    record = _base_record(provider, binding, checked_at=checked_at, status="ok", binding_status="bound")
+                    from ai_limit.page_readings import instant
+                    if time.time() - instant(reading["observed_at"]).timestamp() >= API_CREDIT_CACHE_TTL_SECONDS:
+                        record["status"] = "stale"
+                    record.update(total=reading["total"], currency="USD", observed_at=reading["observed_at"],
+                                  next_expiry=reading.get("next_expiry"),
+                                  page_snapshot=True, cache_hit=True, source=reading["source"])
+                    return record
             return _fetch_bound_provider(
                 provider,
                 binding,

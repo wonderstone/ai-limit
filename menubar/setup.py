@@ -21,6 +21,7 @@ from ai_limit.version import __build_version__, __version__
 APP = ["ai-limit-app.py"]
 OPTIONS = {
     "argv_emulation": False,
+    "resources": [str(pathlib.Path(__file__).resolve().parents[1] / "browser" / "page-refresh")],
     "iconfile": "ai-limit.icns",
     "packages": [
         "rumps",
