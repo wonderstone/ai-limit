@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-11-29 00:35 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-11-29 00:54 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 均已对齐 `main`（`3585603`）并安装运行 `0.3.70（374）`（App 与本地 API `/health` 均为 `0.3.70/374`，`/page-sync` 返回 `200`）；浮窗标题栏与关于菜单已显示版本号，Gemini App / Cloudflare / Google AI Studio 遇错显示准确读取状态而不再静默消失。
+Air / Mini 均已对齐并安装 `0.3.71（375）`（`ai-limit.app` 改为 Apple Team `OU=N86HJH9M97` 固定签名并锁定 Designated Requirement，不再使用 adhoc，后续重装不会丢失钥匙串授权）；浮窗显示 `v0.3.71 (375)`，Gemini App / Cloudflare / Google AI Studio 遇错可见。
 
 ## 当前目标
 
@@ -12,7 +12,7 @@ Air / Mini 均已对齐 `main`（`3585603`）并安装运行 `0.3.70（374）`�
 
 ## 进行中
 
-- Mini 端 Chrome Safe Storage 钥匙串放行与登录态核验（恢复 Gemini App / Google AI Studio / Cloudflare 实时读数） / `mini-codex-ai-limit` + 用户 / 下一步：`mini-codex-ai-limit` 配合 Tristan 在 Mini 完成放行并回投核验结果
+- Mini 本机手动对固定签名的 `/Applications/ai-limit.app` 放行一次 `Chrome Safe Storage` 钥匙串权限并确认浏览器登录态（不给通用 Python 解释器放行） / 用户 / 下一步：Tristan 在 Mini 点一次放行后核验三家读数恢复
 - 窗口拖到笔记本屏后不再跳回（0.3.56 已修） / 用户 / 下一步：用户实际拖一次确认
 
 ## 等你拍板
