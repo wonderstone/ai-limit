@@ -233,8 +233,9 @@ class MenubarTest(unittest.TestCase):
         sections = [row["name"] for row in rows if row.get("type") == "section"]
         self.assertNotIn("API 额度", sections)
         self.assertIn("Claude API", sections)
-        promo = [row for row in rows if row.get("name") == "赠送余额"][-1]
-        purchased = [row for row in rows if row.get("name") == "购买余额"][-1]
+        promo = [row for row in rows if str(row.get("name", "")).startswith("赠送余额")][-1]
+        purchased = [row for row in rows if str(row.get("name", "")).startswith("购买余额")][-1]
+        self.assertEqual(promo["name"], "赠送余额 · 2099-01-01")
         self.assertEqual(promo["value"], "$199.99")
         self.assertEqual(purchased["value"], "未知")
         self.assertFalse(any(row.get("name") == "来源更新时间" for row in rows))
@@ -262,14 +263,21 @@ class MenubarTest(unittest.TestCase):
         for hidden in ("Account / organization", "Status", "Binding", "Source updated", "Last checked", "Total"):
             self.assertNotIn(hidden, names)
         self.assertEqual(names.count("Last successful read"), 2)
-        self.assertEqual([row["value"] for row in rows if row.get("name") == "Expires (local)"], ["Unknown", "2099-11-11"])
-        self.assertEqual(sum(row.get("name") in {"Promotional", "Purchased", "Expires (local)"} for row in rows), 6)
+        self.assertNotIn("Expires (local)", names)
+        self.assertIn("Promotional · 2099-11-11", names)
+        self.assertEqual(sum(str(row.get("name", "")).startswith(("Promotional", "Purchased")) for row in rows), 4)
 
     def test_compact_credit_dates_fit_native_widths(self):
         app = self._app({"5h_left": 34, "7d_left": 67})
         observed_at = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=10)).isoformat()
         app._api_credits_v1 = {
-            "openai": {"status": "unknown", "error_code": "source_unverified", "account_identity": {}, "organization_identity": {}, "grants": None},
+            "openai": {
+                "status": "ok", "account_identity": {}, "organization_identity": {}, "currency": "USD",
+                "promotional_balance": 0.0, "purchased_balance": 13.92, "total": 13.92,
+                "grants": [],
+                "purchased_grants": [{"name": "Purchased API credit", "remaining": 13.92, "expires_at": "2099-04-01T00:00:00Z"}],
+                "observed_at": observed_at,
+            },
             "claude": {
                 "status": "ok", "account_identity": {"profile": "Chrome/Default", "label": "Sample account"},
                 "organization_identity": {"name": "Sample API", "id": "org-1234567890"}, "currency": "USD",
@@ -291,10 +299,10 @@ class MenubarTest(unittest.TestCase):
                         mock.patch.object(menubar.AiLimitApp, "_clear_widget_content", lambda _self: None):
                     app._render_widget_dashboard()
 
-                expiry = next(label for label in labels if label[0] == "2099-11-11")
-                self.assertEqual(expiry[2], menubar.AiLimitApp._WIDGET_WIDE_VALUE_WIDTH)
+                self.assertTrue(any(label[0] == "赠送余额 · 2099-11-11" for label in labels))
+                self.assertTrue(any(label[0] == "购买余额 · 2099-04-01" for label in labels))
+                self.assertFalse(any(label[0] == "到期（本地）" for label in labels))
                 self.assertFalse(any("Chrome/Default" in label[0] for label in labels))
-                self.assertTrue(any(label[0] == "到期（本地）" for label in labels))
                 freshness = [label for label in labels if label[0].startswith("最近成功读取")]
                 self.assertEqual(len(freshness), 2)
                 self.assertTrue(all(label[4]["wrap"] for label in freshness))
@@ -345,9 +353,69 @@ class MenubarTest(unittest.TestCase):
         app._codex = {"buckets": [{"display_name": f"Bucket {i}", "remaining_percent": 90} for i in range(40)]}
         app._api_credits_v1 = {"openai": {"status": "ok"}, "claude": {"status": "ok"}}
         rows = app._widget_detail_rows()
-        self.assertEqual(len(rows), 51)
+        self.assertEqual(len(rows), 49)
         self.assertEqual(sum(row.get("kind") == "freshness" for row in rows), 2)
         self.assertEqual(rows[-1]["name"], "Bucket 39")
+
+    def test_claude_expired_paid_tranche_is_not_double_subtracted_or_unreconciled(self):
+        from ai_limit import api_credits, providers
+
+        org = {"uuid": "org-paid-test", "name": "Paid Org"}
+        raw = {
+            "amount": 1000,
+            "currency": "USD",
+            "promo_tranches": [],
+            "tranches": [
+                {"currency": "USD", "remaining_amount_minor_units": 500, "granted_amount_minor_units": 500, "expires_at": "2000-01-01T00:00:00Z"},
+                {"currency": "USD", "remaining_amount_minor_units": 1000, "granted_amount_minor_units": 1000, "expires_at": "2099-05-01T00:00:00Z"},
+            ],
+        }
+        normalized = providers._normalize_claude_api_credits(org, raw)
+        binding = api_credits.AccountBinding("claude", "Chrome/Default", "Paid Org", "org-paid-test", "Paid Org")
+        with mock.patch.object(providers, "live_claude_api_credits", return_value=normalized):
+            rec = api_credits._collect_claude(binding, 5, "2026-11-28T12:00:00Z")
+        view = api_credits._spendable_view(rec, now_epoch=1795867200.0, status="ok", checked_at="2026-11-28T12:00:00Z", error_code=None)
+        self.assertEqual(view["purchased_balance"], 10.0)
+        self.assertEqual(view["total"], 10.0)
+        self.assertEqual(len(view["purchased_grants"]), 1)
+        self.assertEqual(view["purchased_grants"][0]["expires_at"], "2099-05-01T00:00:00Z")
+
+        # Zero-remaining expired paid tranche with absent promo_tranches must not wipe total/legacy balance.
+        raw_zero = {
+            "amount": 1000,
+            "currency": "USD",
+            "tranches": [
+                {"currency": "USD", "remaining_amount_minor_units": 0, "granted_amount_minor_units": 500, "expires_at": "2000-01-01T00:00:00Z"},
+                {"currency": "USD", "remaining_amount_minor_units": 1000, "granted_amount_minor_units": 1000, "expires_at": "2099-05-01T00:00:00Z"},
+            ],
+        }
+        norm_zero = providers._normalize_claude_api_credits(org, raw_zero)
+        with mock.patch.object(providers, "live_claude_api_credits", return_value=norm_zero):
+            rec_zero = api_credits._collect_claude(binding, 5, "2026-11-28T12:00:00Z")
+        view_zero = api_credits._spendable_view(rec_zero, now_epoch=1795867200.0, status="ok", checked_at="2026-11-28T12:00:00Z", error_code=None)
+        self.assertEqual(view_zero["total"], 10.0)
+        self.assertEqual(api_credits.claude_api_credit_legacy(view_zero)["balance"], 10.0)
+
+        # Unreconciled or corrupt paid tranches fail closed to purchased_grants=None.
+        raw_corrupt = {
+            "amount": 1000,
+            "currency": "USD",
+            "promo_tranches": [],
+            "tranches": [
+                "corrupt-entry",
+                {"currency": "USD", "remaining_amount_minor_units": 500, "granted_amount_minor_units": 500, "expires_at": "2099-05-01T00:00:00Z"},
+            ],
+        }
+        norm_corrupt = providers._normalize_claude_api_credits(org, raw_corrupt)
+        self.assertIsNone(norm_corrupt["paid_tranches"])
+        with mock.patch.object(providers, "live_claude_api_credits", return_value=norm_corrupt):
+            rec_corrupt = api_credits._collect_claude(binding, 5, "2026-11-28T12:00:00Z")
+        self.assertIsNone(rec_corrupt["purchased_grants"])
+
+    def test_boundary_timestamp_and_non_finite_amount_do_not_crash_inline_expiry(self):
+        self.assertIn(menubar._earliest_grant_expiry([{"remaining": 10.0, "expires_at": "9999-12-31T23:59:59Z"}]), (None, "9999-12-31"))
+        self.assertEqual(menubar._inline_credit_label("购买余额", float("nan"), None, "zh"), "购买余额")
+        self.assertEqual(menubar._inline_credit_label("购买余额", float("inf"), None, "zh"), "购买余额")
 
     def test_api_credit_is_never_a_low_quota_alert(self):
         app = self._app({"5h_left": 90, "7d_left": 90})

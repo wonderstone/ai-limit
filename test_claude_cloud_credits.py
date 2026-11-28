@@ -37,9 +37,11 @@ class CloudCreditTests(unittest.TestCase):
         rows=self._app(claude_cloud_session_credits(payload()))._widget_detail_rows()
         by_name={r['name']:r for r in rows}
         self.assertNotIn('5h', by_name)
-        self.assertEqual(by_name['Cloud credits']['value'],'$248.54 / $250')
-        self.assertEqual(by_name['Cloud credits']['kind'],'credit')
-        self.assertIn('Cloud expiry (local)',by_name)
+        cloud_row=next(r for r in rows if str(r.get('name','')).startswith('Cloud credits'))
+        self.assertEqual(cloud_row['value'],'$248.54 / $250')
+        self.assertEqual(cloud_row['kind'],'credit')
+        self.assertIn('2099-11-05',cloud_row['name'])
+        self.assertNotIn('Cloud expiry (local)',by_name)
 
     def test_expired_or_locked_credit_is_not_shown_as_spendable(self):
         rows=self._app(claude_cloud_session_credits(payload(resets_at='2000-01-01T00:00:00Z')))._widget_detail_rows()

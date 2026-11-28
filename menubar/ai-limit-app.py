@@ -1459,6 +1459,44 @@ def _page_read_local_time(stamp):
         return None
 
 
+def _earliest_grant_expiry(grants):
+    """Earliest local YYYY-MM-DD expiry among active positive grants, or None."""
+    if not isinstance(grants, list) or not grants:
+        return None
+    dates = []
+    for grant in grants:
+        if not isinstance(grant, dict) or grant.get("expired"):
+            continue
+        remaining = grant.get("remaining")
+        if isinstance(remaining, (int, float)) and remaining <= 0:
+            continue
+        try:
+            dt = datetime.datetime.fromisoformat(str(grant.get("expires_at") or "").replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                return None
+            local_dt = dt.astimezone()
+            dates.append(local_dt)
+        except (ValueError, TypeError, OverflowError, OSError):
+            return None
+    if not dates:
+        return None
+    try:
+        return min(dates).strftime("%Y-%m-%d")
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _inline_credit_label(base, amount, grants, lang, *, page_expiry=None, is_page_snapshot=False):
+    if is_page_snapshot:
+        return f"{base} · {page_expiry}" if page_expiry else base
+    if not isinstance(amount, bool) and isinstance(amount, (int, float)) and math.isfinite(amount) and amount > 0:
+        expiry = _earliest_grant_expiry(grants)
+        if expiry:
+            return f"{base} · {expiry}"
+        return f"{base} · {_tr(lang, '到期未知', 'expiry unknown')}"
+    return base
+
+
 def _api_credit_relative_age(seconds, lang):
     if seconds is None:
         return _tr(lang, "无记录", "None recorded")
@@ -3626,12 +3664,20 @@ class AiLimitApp(rumps.App):
                 elif isinstance(remaining, (int, float)) and isinstance(limit, (int, float)):
                     cap = f"{limit:,.0f}" if float(limit).is_integer() else f"{limit:,.2f}"
                     value = f"${remaining:,.2f} / ${cap}"
-                append(_tr(lang, "云端会话额度", "Cloud credits"), value=value, kind="credit", color="#c4b5fd")
-                expiry_label = _tr(lang, "未知", "Unknown")
-                if expires is not None:
-                    local_expiry = expires.astimezone()
-                    expiry_label = local_expiry.strftime("%m-%d %H:%M" if local_expiry.year == now.year else "%Y-%m-%d")
-                append(_tr(lang, "云端到期（本地）", "Cloud expiry (local)"), value=expiry_label, kind="credit", color="#c4b5fd")
+                cloud_label = _tr(lang, "云端会话额度", "Cloud credits")
+                if not expired and not cloud.get("locked_reason"):
+                    expiry_label = None
+                    if expires is not None:
+                        try:
+                            local_expiry = expires.astimezone()
+                            expiry_label = local_expiry.strftime("%m-%d %H:%M" if local_expiry.year == now.year else "%Y-%m-%d")
+                        except (ValueError, TypeError, OverflowError, OSError):
+                            expiry_label = None
+                    if expiry_label:
+                        cloud_label = f"{cloud_label} · {expiry_label}"
+                    else:
+                        cloud_label = f"{cloud_label} · {_tr(lang, '到期未知', 'expiry unknown')}"
+                append(cloud_label, value=value, kind="credit", color="#c4b5fd")
         api_credits = getattr(self, "_api_credits_v1", None)
         if isinstance(api_credits, dict):
             now = datetime.datetime.now(datetime.timezone.utc)
@@ -3663,36 +3709,28 @@ class AiLimitApp(rumps.App):
                               else _tr(lang, "API 额度", "API credits"))
                 section(label + cache_suffix, color, family=provider,
                         subsection=subsection + cache_suffix, order=2 if provider == "google" else 1, stale=stale)
+                is_page = bool(record.get("page_snapshot"))
                 balance_rows = (
-                    ("promotional_balance", "赠送余额", "Promotional"),
-                    ("purchased_balance", "购买余额", "Purchased"),
+                    ("promotional_balance", "赠送余额", "Promotional", record.get("grants")),
+                    ("purchased_balance", "购买余额", "Purchased", record.get("purchased_grants")),
                 )
-                if record.get("page_snapshot"):
-                    balance_rows = (("total", "官网总余额", "Website balance"),)
-                for key, zh_name, en_name in balance_rows:
-                    append(_tr(lang, zh_name, en_name),
-                           value=_api_credit_money(record.get(key), record.get("currency"), lang),
-                           kind="credit", color=color)
-                dates = []
-                unknown_expiry = False
-                for grant in record.get("grants") or []:
-                    if not isinstance(grant, dict) or grant.get("expired"):
-                        continue
-                    remaining = grant.get("remaining")
-                    if isinstance(remaining, (int, float)) and remaining <= 0:
-                        continue
-                    try:
-                        date = datetime.datetime.fromisoformat(str(grant.get("expires_at") or "").replace("Z", "+00:00"))
-                        if date.tzinfo is None:
-                            raise ValueError("timezone missing")
-                        dates.append(date.astimezone(datetime.timezone.utc))
-                    except (ValueError, TypeError):
-                        unknown_expiry = True
-                expiry = min(dates).astimezone().strftime("%Y-%m-%d") if dates and not unknown_expiry else _tr(lang, "未知", "Unknown")
-                if record.get("page_snapshot"):
-                    expiry = record.get("next_expiry")
-                if expiry:
-                    append(_tr(lang, "到期（本地）", "Expires (local)"), value=expiry, kind="credit", color=color)
+                if is_page:
+                    balance_rows = (("total", "官网总余额", "Website balance", None),)
+                for key, zh_name, en_name, bucket_grants in balance_rows:
+                    row_label = _inline_credit_label(
+                        _tr(lang, zh_name, en_name),
+                        record.get(key),
+                        bucket_grants,
+                        lang,
+                        page_expiry=record.get("next_expiry") if is_page else None,
+                        is_page_snapshot=is_page,
+                    )
+                    append(
+                        row_label,
+                        value=_api_credit_money(record.get(key), record.get("currency"), lang),
+                        kind="credit",
+                        color=color,
+                    )
                 freshness = _api_credit_relative_age(age, lang)
                 freshness_color = "#a1a1aa"
                 if refresh_failed:
@@ -3768,15 +3806,16 @@ class AiLimitApp(rumps.App):
             # tasks and the wallet pays for enterprise API calls. The legacy
             # remainCoins number is not shown on the account pages, so not here.
             if self._runninghub.get("remain_points") is not None:
+                expiry_label = _runninghub_expiry_label(self._runninghub, lang)
+                points_label = _tr(lang, "积分", "Points")
+                if expiry_label:
+                    points_label = f"{points_label} · {expiry_label}"
                 append(
-                    _tr(lang, "积分", "Points"),
+                    points_label,
                     value=f"{self._runninghub['remain_points']:,.0f}",
                     kind="balance",
                     color="#c4b5fd",
                 )
-            expiry_label = _runninghub_expiry_label(self._runninghub, lang)
-            if expiry_label:
-                append_metadata(_tr(lang, "积分到期（本地）", "Points expire (local)"), expiry_label, "#c4b5fd")
             append(
                 _tr(lang, "钱包", "Wallet"),
                 value=_fmt_balance_compact(self._runninghub.get("primary") or {}),

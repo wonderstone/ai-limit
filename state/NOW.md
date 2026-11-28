@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-11-29 00:54 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-11-29 01:38 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 均已对齐并安装 `0.3.71（375）`（`ai-limit.app` 改为 Apple Team `OU=N86HJH9M97` 固定签名并锁定 Designated Requirement，不再使用 adhoc，后续重装不会丢失钥匙串授权）；浮窗显示 `v0.3.71 (375)`，Gemini App / Cloudflare / Google AI Studio 遇错可见。
+Air / Mini 均已恢复 10/10 实时绿灯并安装 Team 固定签名的 `0.3.72（376）`：全部卡片统一为同行到期日展示（OpenAI / Claude / Google API 的赠送余额与购买余额各自同行附带到期日、Claude 云端会话额度与 RunningHub 积分均改同行到期），并新增 OpenAI/Claude 购买批次 `purchased_grants` 到期解析。
 
 ## 当前目标
 
@@ -12,7 +12,6 @@ Air / Mini 均已对齐并安装 `0.3.71（375）`（`ai-limit.app` 改为 Apple
 
 ## 进行中
 
-- Mini 本机手动对固定签名的 `/Applications/ai-limit.app` 放行一次 `Chrome Safe Storage` 钥匙串权限并确认浏览器登录态（不给通用 Python 解释器放行） / 用户 / 下一步：Tristan 在 Mini 点一次放行后核验三家读数恢复
 - 窗口拖到笔记本屏后不再跳回（0.3.56 已修） / 用户 / 下一步：用户实际拖一次确认
 
 ## 等你拍板

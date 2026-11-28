@@ -172,6 +172,7 @@ def _base_record(
         "purchased_balance": None,
         "total": None,
         "grants": None,
+        "purchased_grants": None,
         "observed_at": None,
         "checked_at": checked_at,
         "source_updated_at": None,
@@ -273,6 +274,22 @@ def _collect_claude(binding: AccountBinding, timeout: int, checked_at: str) -> d
             [item for item in raw_grants if isinstance(item, dict)]
         )
 
+    purchased_balance = _number(credit.get("purchased_balance"))
+    raw_paid_grants = credit.get("paid_tranches")
+    if isinstance(raw_paid_grants, list) and all(isinstance(item, dict) for item in raw_paid_grants):
+        parsed_paid, paid_grant_total = _claude_grants(raw_paid_grants)
+        tolerance = max(0.01, 0.01 * len(parsed_paid))
+        if (
+            purchased_balance is not None
+            and paid_grant_total is not None
+            and abs(paid_grant_total - purchased_balance) <= tolerance
+        ):
+            purchased_grants = parsed_paid
+        else:
+            purchased_grants = None
+    else:
+        purchased_grants = None
+
     record = _base_record(
         "claude",
         AccountBinding(
@@ -290,9 +307,10 @@ def _collect_claude(binding: AccountBinding, timeout: int, checked_at: str) -> d
     record.update({
         "currency": _clean_text(credit.get("source_currency"), limit=8),
         "promotional_balance": promotional_balance,
-        "purchased_balance": _number(credit.get("purchased_balance")),
+        "purchased_balance": purchased_balance,
         "total": _number(credit.get("balance")),
         "grants": grants,
+        "purchased_grants": purchased_grants,
         "observed_at": checked_at,
         "source_updated_at": _source_time(credit.get("source_updated_at")),
         "next_grant_at": _source_time(credit.get("next_grant_at")),
@@ -366,24 +384,27 @@ def _spendable_view(payload: dict[str, Any], *, now_epoch: float, status: str, c
     view["status"] = status
     view["checked_at"] = checked_at
     view["error_code"] = error_code
-    grants = view.get("grants")
-    expired_amount = 0.0
     expired_any = False
-    if isinstance(grants, list):
-        for grant in grants:
-            expiry = _parse_expiry(grant.get("expires_at"))
-            remaining = _number(grant.get("remaining"))
-            expired = expiry is not None and expiry <= now_epoch
-            grant["expired"] = expired
-            grant["spendable"] = not expired and remaining is not None and remaining > 0
-            if expired:
-                expired_any = True
-                if remaining is not None:
-                    expired_amount += remaining
-                grant["remaining"] = 0.0
-        promotional_balance = _number(view.get("promotional_balance"))
-        if promotional_balance is not None and expired_any:
-            view["promotional_balance"] = max(0.0, promotional_balance - expired_amount)
+    for grants_key, balance_key in (("grants", "promotional_balance"), ("purchased_grants", "purchased_balance")):
+        bucket_grants = view.get(grants_key)
+        bucket_expired_amount = 0.0
+        bucket_expired = False
+        if isinstance(bucket_grants, list):
+            for grant in bucket_grants:
+                expiry = _parse_expiry(grant.get("expires_at"))
+                remaining = _number(grant.get("remaining"))
+                expired = expiry is not None and expiry <= now_epoch
+                grant["expired"] = expired
+                grant["spendable"] = not expired and remaining is not None and remaining > 0
+                if expired:
+                    if remaining is not None and remaining > 0:
+                        bucket_expired = True
+                        expired_any = True
+                        bucket_expired_amount += remaining
+                    grant["remaining"] = 0.0
+            bucket_balance = _number(view.get(balance_key))
+            if bucket_balance is not None and bucket_expired:
+                view[balance_key] = max(0.0, bucket_balance - bucket_expired_amount)
     if expired_any:
         promotional_balance = _number(view.get("promotional_balance"))
         purchased_balance = _number(view.get("purchased_balance"))

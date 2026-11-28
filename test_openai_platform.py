@@ -97,16 +97,22 @@ class PlatformBalanceTests(unittest.TestCase):
 
     def test_exact_paid_field_and_promo_difference(self):
         raw = {'total_available': 519.6278318, 'total_paid_available': 19.6983553,
-               'grants': {'data': [{'id': 'chatgpt_api_credits_promo_fixture', 'grant_amount': 500, 'used_amount': .0705235, 'effective_at': 100, 'expires_at': 2000000000}]}}
+               'grants': {'data': [
+                   {'id': 'chatgpt_api_credits_promo_fixture', 'grant_amount': 500, 'used_amount': .0705235, 'effective_at': 100, 'expires_at': 2000000000},
+                   {'id': 'in_paid_fixture', 'grant_amount': 20, 'used_amount': .3016447, 'effective_at': 100, 'expires_at': 2100000000},
+               ]}}
         result = p.normalize_credit_grants(raw)
         self.assertAlmostEqual(result['promotional_balance'], 499.9294765)
         self.assertAlmostEqual(result['purchased_balance'], 19.6983553)
         self.assertEqual(len(result['grants']), 1)
+        self.assertEqual(len(result['purchased_grants']), 1)
+        self.assertEqual(result['purchased_grants'][0]['program_id'], 'openai_purchased_credit')
 
-    def test_unclassified_promotions_have_no_invented_expiry(self):
+    def test_unclassified_promotions_and_unreconciled_paid_have_no_invented_expiry(self):
         result = p.normalize_credit_grants({'total_available': 20, 'total_paid_available': 10, 'grants': {'data': []}})
         self.assertEqual(result['promotional_balance'], 10)
         self.assertIsNone(result['grants'])
+        self.assertIsNone(result['purchased_grants'])
         self.assertIsNone(p.normalize_credit_grants({'total_available': 20})['purchased_balance'])
 
     @mock.patch('ai_limit.page_readings.load', return_value=None)

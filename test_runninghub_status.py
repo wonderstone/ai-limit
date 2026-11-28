@@ -212,6 +212,23 @@ class MenubarTests(unittest.TestCase):
         self.assertNotIn("28,203", app._widget_text_body())
         self.assertIn("runninghub", menubar._SERVICES)
 
+    def test_widget_inlines_runninghub_points_expiry(self):
+        data = _normalize_runninghub_status(STATUS)
+        data["points_next_expiry"] = "2099-12-09T14:27:00Z"
+        data["points_expiring_next"] = 1138.0
+        data["points_expiry_source"] = "browser live"
+        app = menubar.AiLimitApp.__new__(menubar.AiLimitApp)
+        app._state = {"lang": "zh", "global": "7d", "services": ["runninghub"], "widget": True}
+        app._claude = app._codex = app._deepseek = app._google = app._gemini = app._copilot = app._grok = None
+        app._api_credits_v1 = None
+        app._runninghub = {**data, "primary": {"currency": "USD", "total_balance": 4.35}}
+        rows = app._widget_detail_rows()
+        names = [row.get("name") for row in rows]
+        self.assertFalse(any("积分到期" in str(n) for n in names))
+        pts = next(row for row in rows if str(row.get("name", "")).startswith("积分 · "))
+        self.assertEqual(pts["value"], "19,162")
+        self.assertIn("1,138", pts["name"])
+
 
 if __name__ == "__main__":
     unittest.main()

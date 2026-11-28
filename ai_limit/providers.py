@@ -535,6 +535,43 @@ def _claude_console_purchased_balance(credits: dict) -> float | None:
     return figure / 100
 
 
+def _claude_active_paid_tranches(credits: dict) -> list[dict] | None:
+    """Return active, same-currency paid tranches matching Console's filter, or None if malformed."""
+    paid = credits.get("tranches")
+    source_currency = credits.get("currency")
+    if not isinstance(paid, list) or not isinstance(source_currency, str) or not source_currency.strip():
+        return None
+    target_currency = source_currency.strip().upper()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    active: list[dict] = []
+    for item in paid:
+        if not isinstance(item, dict):
+            return None
+        item_currency = item.get("currency")
+        if not isinstance(item_currency, str) or not item_currency.strip():
+            return None
+        if item_currency.strip().upper() != target_currency:
+            continue
+        expiry = item.get("expires_at")
+        if expiry:
+            try:
+                end = datetime.datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
+                if end.tzinfo is None:
+                    return None
+            except ValueError:
+                return None
+            if end <= now:
+                continue
+        tranche = _claude_tranche(item)
+        remaining = tranche.get("remaining")
+        if remaining is None or remaining < 0:
+            return None
+        if remaining == 0:
+            continue
+        active.append(tranche)
+    return active
+
+
 def _normalize_claude_api_credits(org: dict, credits: dict) -> dict:
     balance = _claude_balance_amount(credits.get("balance"))
     if balance is None and credits.get("balance_credits") is not None:
@@ -572,6 +609,7 @@ def _normalize_claude_api_credits(org: dict, credits: dict) -> dict:
         # An absent source field remains absent/unknown; callers must not infer
         # a purchased amount by subtracting one category from another.
         "promo_tranches": promo_tranches if promo_list_complete else None,
+        "paid_tranches": _claude_active_paid_tranches(credits),
         "purchased_balance": _claude_balance_amount(credits.get("purchased_balance"))
         if "purchased_balance" in credits
         else _claude_console_purchased_balance(credits),

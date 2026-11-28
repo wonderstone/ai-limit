@@ -254,26 +254,52 @@ def normalize_credit_grants(raw):
     container = raw.get("grants")
     rows = container.get("data") if isinstance(container, dict) else None
     grants, represented = [], 0.0
+    purchased_grants, paid_represented = [], 0.0
     if not isinstance(rows, list) or len(rows) > 256 or container.get("has_more"):
         rows = None
+    now_epoch = time.time()
     for row in rows or []:
-        if not isinstance(row, dict) or not str(row.get("id", "")).startswith("chatgpt_api_credits_promo_"):
+        if not isinstance(row, dict):
+            continue
+        grant_id = str(row.get("id", ""))
+        is_promo = grant_id.startswith("chatgpt_api_credits_promo_")
+        is_purchased = grant_id.startswith("in_")
+        if not is_promo and not is_purchased:
             continue
         amount, used = _number(row.get("grant_amount")), _number(row.get("used_amount"))
         start, end = _number(row.get("effective_at")), _number(row.get("expires_at"))
         if amount is None or used is None or used > amount:
             rows = None
             break
-        if row.get("is_scheduled") or row.get("is_held_for_prepaid_transition") or (start is not None and start > time.time()):
+        if row.get("is_scheduled") or row.get("is_held_for_prepaid_transition") or (start is not None and start > now_epoch):
             continue
         remaining = amount - used
-        if remaining <= 0 or (end is not None and end <= time.time()):
+        if remaining <= 0 or (end is not None and end <= now_epoch):
             continue
-        represented += remaining
-        grants.append({"name": "ChatGPT API credit", "program_id": "chatgpt_api_credits_promo", "granted": amount, "remaining": remaining,
-                       "expires_at": datetime.fromtimestamp(end, timezone.utc).isoformat() if end else None,
-                       "granted_at": datetime.fromtimestamp(start, timezone.utc).isoformat() if start else None})
-    # Unknown promotional programs keep their aggregate amount but no invented expiry.
+        entry = {
+            "name": "ChatGPT API credit" if is_promo else "Purchased API credit",
+            "program_id": "chatgpt_api_credits_promo" if is_promo else "openai_purchased_credit",
+            "granted": amount,
+            "remaining": remaining,
+            "expires_at": datetime.fromtimestamp(end, timezone.utc).isoformat() if end else None,
+            "granted_at": datetime.fromtimestamp(start, timezone.utc).isoformat() if start else None,
+        }
+        if is_promo:
+            represented += remaining
+            grants.append(entry)
+        else:
+            paid_represented += remaining
+            purchased_grants.append(entry)
+    # Unknown promotional or purchased programs keep their aggregate amount but no invented expiry.
     if rows is None or promotional is None or abs(represented - promotional) > 0.00001:
         grants = None
-    return {"currency": "USD", "promotional_balance": promotional, "purchased_balance": paid, "total": total, "grants": grants}
+    if rows is None or paid is None or abs(paid_represented - paid) > 0.01:
+        purchased_grants = None
+    return {
+        "currency": "USD",
+        "promotional_balance": promotional,
+        "purchased_balance": paid,
+        "total": total,
+        "grants": grants,
+        "purchased_grants": purchased_grants,
+    }
