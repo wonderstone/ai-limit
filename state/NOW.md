@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-11-29 01:38 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-11-30 18:04 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 均已恢复 10/10 实时绿灯并安装 Team 固定签名的 `0.3.72（376）`：全部卡片统一为同行到期日展示（OpenAI / Claude / Google API 的赠送余额与购买余额各自同行附带到期日、Claude 云端会话额度与 RunningHub 积分均改同行到期），并新增 OpenAI/Claude 购买批次 `purchased_grants` 到期解析。
+Air / Mini 均已对齐并安装 Team 固定签名的 `0.3.73（377）`：新增 Google Flow 实时额度与精确重置时间戳采集（`flow.google.com RPC nzlxg`），已上线 `GET /v1/quota/google-flow` 与 `providers.google_flow` 并在 Google 浮窗卡片同行显示。
 
 ## 当前目标
 

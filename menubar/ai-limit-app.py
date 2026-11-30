@@ -104,6 +104,13 @@ from ai_limit.providers import (
     has_runninghub_api_key,
     live_runninghub_status,
 )
+from ai_limit.google_flow import (
+    GoogleFlowAuthError,
+    GoogleFlowError,
+    clear_google_flow_cache,
+    has_google_flow_cookies,
+    live_google_flow_credits,
+)
 
 # ── 常量 ─────────────────────────────────────────────────────────────────────
 
@@ -116,10 +123,10 @@ _REFRESH_SEC  = 60
 _REFRESH_WORKERS = 6
 _STARTUP_CACHE_MAX_AGE = 6 * 3600
 _PENDING_ORDER = ("claude", "codex", "deepseek", "google", "gemini", "copilot", "grok",
-                  "api_credits_v1", "venice", "cloudflare", "runninghub")
+                  "api_credits_v1", "venice", "cloudflare", "runninghub", "google_flow")
 _DISPLAY_MODES = ("5h", "7d")
 _LANGS         = ("zh", "en")
-_SERVICES      = ("claude", "codex", "deepseek", "venice", "runninghub", "cloudflare", "google", "gemini", "copilot", "grok")
+_SERVICES      = ("claude", "codex", "deepseek", "venice", "runninghub", "cloudflare", "google", "gemini", "google_flow", "copilot", "grok")
 _MENU_MIN_WIDTH = 290
 _ZH_WEEKDAYS   = "一二三四五六日"
 _EN_WEEKDAYS   = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -133,6 +140,7 @@ _RUNNINGHUB_URL = "https://www.runninghub.ai/"
 _CLOUDFLARE_CREDITS_URL = "https://dash.cloudflare.com/?to=/:account/ai/ai-gateway/credits"
 _GOOGLE_QUOTA_DOCS_URL = "https://antigravity.google/docs/cli-credits"
 _GEMINI_APP_USAGE_URL = "https://gemini.google.com/usage"
+_GOOGLE_FLOW_URL = "https://flow.google.com/"
 _LAUNCH_AGENT_LABEL = "com.zhuchenxi.ai-limit"
 _LAUNCH_AGENT_PLIST = pathlib.Path.home() / "Library/LaunchAgents" / f"{_LAUNCH_AGENT_LABEL}.plist"
 _APP_EXECUTABLE     = pathlib.Path("/Applications/ai-limit.app/Contents/MacOS/ai-limit")
@@ -158,6 +166,8 @@ def _default_services():
         services.append("google")
     if has_gemini_app_cookies():
         services.append("gemini")
+    if has_google_flow_cookies():
+        services.append("google_flow")
     if has_copilot_credentials():
         services.append("copilot")
     if has_grok_cookies():
@@ -322,6 +332,7 @@ def _status_service_label(service):
         "cloudflare": "CF",
         "google": "G",
         "gemini": "M",
+        "google_flow": "FL",
         "copilot": "CP",
         "grok": "GK",
     }.get(service, service[:1].upper())
@@ -474,7 +485,9 @@ def _load_state():
                     svc.append("cloudflare")
                 if "runninghub" not in offered and "runninghub" not in svc and has_runninghub_api_key():
                     svc.append("runninghub")
-                state["offered"] = sorted(set(offered) | {"grok", "venice", "cloudflare", "runninghub"})
+                if "google_flow" not in offered and "google_flow" not in svc and has_google_flow_cookies():
+                    svc.append("google_flow")
+                state["offered"] = sorted(set(offered) | {"grok", "venice", "cloudflare", "runninghub", "google_flow"})
                 if svc:
                     state["services"] = svc
     except Exception:
@@ -510,6 +523,7 @@ def _load_cache(max_age=None):
                 "cloudflare": raw.get("cloudflare"),
                 "google": raw.get("google"),
                 "gemini": raw.get("gemini"),
+                "google_flow": raw.get("google_flow"),
                 "copilot": raw.get("copilot"),
                 "grok": raw.get("grok"),
             }
@@ -548,7 +562,7 @@ def _claude_cache_entry(claude, api_credits_v1):
 def _save_cache(claude, cached):
     try:
         if isinstance(cached, dict) and (
-            "codex" in cached or "deepseek" in cached or "google" in cached or "gemini" in cached
+            "codex" in cached or "deepseek" in cached or "google" in cached or "gemini" in cached or "google_flow" in cached
             or "copilot" in cached or "grok" in cached or "venice" in cached or "cloudflare" in cached or "runninghub" in cached
         ):
             codex = cached.get("codex")
@@ -558,11 +572,12 @@ def _save_cache(claude, cached):
             cloudflare = cached.get("cloudflare")
             google = cached.get("google")
             gemini = cached.get("gemini")
+            google_flow = cached.get("google_flow")
             copilot = cached.get("copilot")
             grok = cached.get("grok")
         else:
             codex = cached
-            deepseek = venice = runninghub = cloudflare = google = gemini = copilot = grok = None
+            deepseek = venice = runninghub = cloudflare = google = gemini = google_flow = copilot = grok = None
         _CACHE_PATH.write_text(
             json.dumps({
                 "cached_at": datetime.datetime.now().timestamp(),
@@ -574,6 +589,7 @@ def _save_cache(claude, cached):
                 "cloudflare": cloudflare,
                 "google": google,
                 "gemini": gemini,
+                "google_flow": google_flow,
                 "copilot": copilot,
                 "grok": grok,
             }, ensure_ascii=False),
@@ -687,6 +703,7 @@ def _clear_all_caches():
             pass
     try:
         clear_provider_caches()
+        clear_google_flow_cache()
     except Exception:
         pass
 
@@ -972,6 +989,24 @@ def _fetch_gemini_app(lang):
             "final_url": data.get("final_url"),
         }
     except GeminiAppUsageError as e:
+        return _error_result(e)
+    except (socket.timeout, TimeoutError):
+        return {"error": _tr(lang, "网络超时，请稍后重试", "Network timeout, please retry later")}
+    except urllib.error.URLError:
+        return {"error": _tr(lang, "网络不可用", "Network unavailable")}
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
+def _fetch_google_flow(lang):
+    import socket, urllib.error
+    try:
+        _ts, data = live_google_flow_credits()
+        return {
+            **data,
+            "observed_at": _ts.isoformat().replace("+00:00", "Z"),
+        }
+    except (GoogleFlowAuthError, GoogleFlowError) as e:
         return _error_result(e)
     except (socket.timeout, TimeoutError):
         return {"error": _tr(lang, "网络超时，请稍后重试", "Network timeout, please retry later")}
@@ -1447,6 +1482,32 @@ def _cloudflare_error_label(data, lang):
     return _tr(lang, "额度暂时不可用", "Quota temporarily unavailable")
 
 
+def _google_flow_error_label(data, lang):
+    info = data if isinstance(data, dict) else {}
+    err = str(info.get("error") or "").lower()
+    if info.get("browser_key_unavailable") or info.get("keychain_locked") or "authorization denied" in err:
+        return _tr(lang, "无法访问浏览器钥匙串", "Browser keychain unavailable")
+    if any(token in err for token in ("sign-in", "sign in", "cookie", "401", "403", "no chrome profiles", "登录")):
+        return _tr(lang, "无法读取 Google Flow 登录状态", "Google Flow sign-in unavailable")
+    return _tr(lang, "额度暂时不可用", "Quota temporarily unavailable")
+
+
+def _google_flow_reset_label(data, lang):
+    info = data if isinstance(data, dict) else {}
+    raw = info.get("reset_at") or info.get("reset_time")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            return None
+        local_dt = dt.astimezone()
+        now = datetime.datetime.now().astimezone()
+        return local_dt.strftime("%m-%d %H:%M" if local_dt.year == now.year else "%Y-%m-%d")
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+
+
 def _page_read_local_time(stamp):
     if not isinstance(stamp, str) or not stamp.strip():
         return None
@@ -1631,6 +1692,7 @@ class AiLimitApp(rumps.App):
     _venice = None
     _cloudflare = None
     _runninghub = None
+    _google_flow = None
 
     def __init__(self):
         super().__init__("…", quit_button=None)
@@ -1643,6 +1705,7 @@ class AiLimitApp(rumps.App):
         self._runninghub = None
         self._google = None
         self._gemini = None
+        self._google_flow = None
         self._copilot = None
         self._grok = None
         self._widget_panel = None
@@ -1728,6 +1791,7 @@ class AiLimitApp(rumps.App):
         self._svc_runninghub = rumps.MenuItem("RunningHub", callback=self._toggle_runninghub)
         self._svc_google = rumps.MenuItem("Google", callback=self._toggle_google)
         self._svc_gemini = rumps.MenuItem("Gemini App", callback=self._toggle_gemini)
+        self._svc_google_flow = rumps.MenuItem("Google Flow", callback=self._toggle_google_flow)
         self._svc_copilot = rumps.MenuItem("Copilot", callback=self._toggle_copilot)
         self._svc_grok = rumps.MenuItem("Grok", callback=self._toggle_grok)
         svc_label = "监控服务" if lang == "zh" else "Services"
@@ -1740,6 +1804,7 @@ class AiLimitApp(rumps.App):
         self._svc_menu.add(self._svc_cloudflare)
         self._svc_menu.add(self._svc_google)
         self._svc_menu.add(self._svc_gemini)
+        self._svc_menu.add(self._svc_google_flow)
         self._svc_menu.add(self._svc_copilot)
         self._svc_menu.add(self._svc_grok)
 
@@ -1798,6 +1863,10 @@ class AiLimitApp(rumps.App):
         self._gemini_dash = rumps.MenuItem(
             "打开 Gemini App 用量页" if lang == "zh" else "Open Gemini App usage",
             callback=lambda _: webbrowser.open(_GEMINI_APP_USAGE_URL),
+        )
+        self._google_flow_dash = rumps.MenuItem(
+            "打开 Google Flow" if lang == "zh" else "Open Google Flow",
+            callback=lambda _: webbrowser.open(_GOOGLE_FLOW_URL),
         )
         self._copilot_dash = rumps.MenuItem(
             "打开 Copilot 用量页" if lang == "zh" else "Open Copilot usage",
@@ -1869,6 +1938,7 @@ class AiLimitApp(rumps.App):
             self._cloudflare_dash,
             self._google_dash,
             self._gemini_dash,
+            self._google_flow_dash,
             self._copilot_dash,
             self._grok_dash,
             None,
@@ -1934,7 +2004,7 @@ class AiLimitApp(rumps.App):
             return
         if not isinstance(pending, dict):
             pending = dict(zip(_PENDING_ORDER, pending))
-        claude, codex, deepseek, google, gemini, copilot, grok, api_credits_v1, venice, cloudflare, runninghub = (
+        claude, codex, deepseek, google, gemini, copilot, grok, api_credits_v1, venice, cloudflare, runninghub, google_flow = (
             pending.get(name) for name in _PENDING_ORDER)
         if claude is not None:
             self._claude = _keep_through_keychain_lock(self._claude, claude)
@@ -1957,6 +2027,8 @@ class AiLimitApp(rumps.App):
             self._google = google
         if gemini is not None:
             self._gemini = _keep_through_keychain_lock(self._gemini, gemini)
+        if google_flow is not None:
+            self._google_flow = _keep_through_keychain_lock(self._google_flow, google_flow)
         if copilot is not None:
             self._copilot = copilot
         if grok is not None:
@@ -1973,6 +2045,7 @@ class AiLimitApp(rumps.App):
                 "cloudflare": self._cloudflare,
                 "google": self._google,
                 "gemini": self._gemini,
+                "google_flow": self._google_flow,
                 "copilot": self._copilot,
                 "grok": self._grok,
             },
@@ -1989,10 +2062,11 @@ class AiLimitApp(rumps.App):
         runninghub = None
         google = None
         gemini = None
+        google_flow = None
         copilot = None
         grok = None
         if isinstance(cached, dict) and (
-            "codex" in cached or "deepseek" in cached or "google" in cached or "gemini" in cached
+            "codex" in cached or "deepseek" in cached or "google" in cached or "gemini" in cached or "google_flow" in cached
             or "copilot" in cached or "grok" in cached or "venice" in cached or "cloudflare" in cached or "runninghub" in cached
         ):
             codex = cached.get("codex")
@@ -2002,6 +2076,7 @@ class AiLimitApp(rumps.App):
             cloudflare = cached.get("cloudflare")
             google = cached.get("google")
             gemini = cached.get("gemini")
+            google_flow = cached.get("google_flow")
             copilot = cached.get("copilot")
             grok = cached.get("grok")
         else:
@@ -2023,6 +2098,8 @@ class AiLimitApp(rumps.App):
             self._google = google
         if gemini is not None:
             self._gemini = gemini
+        if google_flow is not None:
+            self._google_flow = google_flow
         if copilot is not None:
             self._copilot = copilot
         if grok is not None:
@@ -2080,9 +2157,9 @@ class AiLimitApp(rumps.App):
         jobs = {"api_credits_v1": lambda: _fetch_api_credit_balances(force=force_api_refresh)}
         for name, fetch in (
             ("claude", _fetch_claude), ("codex", _fetch_codex), ("deepseek", _fetch_deepseek),
-            ("google", _fetch_google), ("gemini", _fetch_gemini_app), ("copilot", _fetch_copilot),
-            ("grok", _fetch_grok), ("venice", _fetch_venice), ("cloudflare", _fetch_cloudflare),
-            ("runninghub", _fetch_runninghub),
+            ("google", _fetch_google), ("gemini", _fetch_gemini_app), ("google_flow", _fetch_google_flow),
+            ("copilot", _fetch_copilot), ("grok", _fetch_grok), ("venice", _fetch_venice),
+            ("cloudflare", _fetch_cloudflare), ("runninghub", _fetch_runninghub),
         ):
             if name in services:
                 jobs[name] = (lambda fetch=fetch: fetch(lang))
@@ -3844,6 +3921,37 @@ class AiLimitApp(rumps.App):
                     _gemini_error_label(self._gemini, lang),
                     "#fbbf24",
                 )
+        if "google_flow" in services:
+            flow = self._google_flow if isinstance(self._google_flow, dict) else {}
+            balance_total = flow.get("balance_total")
+            valid_balance = isinstance(balance_total, int) and not isinstance(balance_total, bool) and balance_total >= 0
+            if flow and not flow.get("error") and valid_balance:
+                section("Google Flow", "#86efac", flow, family="google", subsection="Google Flow", order=3)
+                reset_label = _google_flow_reset_label(flow, lang)
+                flow_name = _tr(lang, "Flow 点数", "Flow credits")
+                if reset_label:
+                    flow_name = f"{flow_name} · {reset_label}"
+                append(
+                    flow_name,
+                    value=f"{balance_total:,}",
+                    kind="balance",
+                    color="#86efac",
+                )
+                top_up = flow.get("top_up_credits")
+                if isinstance(top_up, int) and not isinstance(top_up, bool) and top_up > 0:
+                    append(
+                        _tr(lang, "增购 AI 点数", "Top-up AI credits"),
+                        value=f"{top_up:,}",
+                        kind="balance",
+                        color="#86efac",
+                    )
+            elif flow.get("error"):
+                section("Google Flow", "#86efac", flow, family="google", subsection="Google Flow", order=3)
+                append_metadata(
+                    _tr(lang, "读取状态", "Read status"),
+                    _google_flow_error_label(flow, lang),
+                    "#fbbf24",
+                )
         if "copilot" in services:
             entries = self._widget_copilot_entries()
             if entries:
@@ -4330,6 +4438,8 @@ class AiLimitApp(rumps.App):
         self._cloudflare_dash.title = _tr(lang, "打开 Cloudflare 额度页", "Open Cloudflare credits")
         self._google_dash.title = _tr(lang, "打开 Google 配额说明页", "Open Google quota docs")
         self._gemini_dash.title = _tr(lang, "打开 Gemini App 用量页", "Open Gemini App usage")
+        if hasattr(self, "_google_flow_dash"):
+            self._google_flow_dash.title = _tr(lang, "打开 Google Flow", "Open Google Flow")
         self._copilot_dash.title = _tr(lang, "打开 Copilot 用量页", "Open Copilot usage")
         self._grok_dash.title = _tr(lang, "打开 Grok 用量页", "Open Grok usage")
         self._about_repo.title = _tr(lang, "打开项目仓库", "Open project repository")
@@ -4392,6 +4502,9 @@ class AiLimitApp(rumps.App):
     def _toggle_gemini(self, _):
         self._toggle_service("gemini")
 
+    def _toggle_google_flow(self, _):
+        self._toggle_service("google_flow")
+
     def _toggle_copilot(self, _):
         self._toggle_service("copilot")
 
@@ -4437,6 +4550,8 @@ class AiLimitApp(rumps.App):
         self._svc_runninghub.title = ("✓ " if "runninghub" in svc else "  ") + "RunningHub"
         self._svc_google.title = ("✓ " if "google" in svc else "  ") + "Google"
         self._svc_gemini.title = ("✓ " if "gemini" in svc else "  ") + "Gemini App"
+        if hasattr(self, "_svc_google_flow"):
+            self._svc_google_flow.title = ("✓ " if "google_flow" in svc else "  ") + "Google Flow"
         self._svc_copilot.title = ("✓ " if "copilot" in svc else "  ") + "Copilot"
         self._svc_grok.title = ("✓ " if "grok" in svc else "  ") + "Grok"
         enabled = []
@@ -4456,6 +4571,8 @@ class AiLimitApp(rumps.App):
             enabled.append("Google")
         if "gemini" in svc:
             enabled.append("Gemini App")
+        if "google_flow" in svc:
+            enabled.append("Google Flow")
         if "copilot" in svc:
             enabled.append("Copilot")
         if "grok" in svc:

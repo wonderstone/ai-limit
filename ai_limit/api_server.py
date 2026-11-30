@@ -73,6 +73,12 @@ from ai_limit.api_credits import (  # noqa: E402
     live_api_credit_balances,
 )
 from ai_limit.llm_api import has_llm_api_provider_config, live_llm_api_balances  # noqa: E402
+from ai_limit.google_flow import (  # noqa: E402
+    GoogleFlowAuthError,
+    GoogleFlowError,
+    has_google_flow_cookies,
+    live_google_flow_credits,
+)
 from ai_limit.version import __version__, __build_version__  # noqa: E402
 
 try:  # usage.py is the CLI module at repo root.
@@ -557,6 +563,41 @@ def _gemini_payload() -> dict[str, Any] | None:
         return {"provider": "gemini", "available": False, "observed_at": _utc_now(), "error": str(exc)}
 
 
+def _google_flow_payload(*, require_session: bool = False) -> dict[str, Any] | None:
+    if not has_google_flow_cookies():
+        if require_session:
+            return {
+                "provider": "google_flow",
+                "available": False,
+                "observed_at": _utc_now(),
+                "error": "No Google cookies for flow.google.com in Chrome",
+            }
+        return None
+    try:
+        observed_at, data = live_google_flow_credits(timeout=5)
+        return {
+            "provider": "google_flow",
+            "available": True,
+            "observed_at": observed_at.isoformat().replace("+00:00", "Z"),
+            "source": data.get("source") or "flow.google.com RPC nzlxg",
+            "browser_profile": data.get("browser_profile"),
+            "plan": data.get("plan"),
+            "paygate_tier": data.get("paygate_tier"),
+            "credit_mode": data.get("credit_mode"),
+            "balance_total": data.get("balance_total"),
+            "subscription_credits": data.get("subscription_credits"),
+            "top_up_credits": data.get("top_up_credits"),
+            "monthly_allowance": data.get("monthly_allowance"),
+            "daily_remaining": data.get("daily_remaining"),
+            "reset_at": data.get("reset_at"),
+            "reset_time": data.get("reset_time"),
+        }
+    except (GoogleFlowAuthError, GoogleFlowError) as exc:
+        return {"provider": "google_flow", "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"provider": "google_flow", "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}
+
+
 def _llm_api_payload() -> dict[str, Any] | None:
     if not has_llm_api_provider_config():
         return None
@@ -679,6 +720,7 @@ def quota_payload(*, allow_app_server: bool = False) -> dict[str, Any]:
         "cloudflare": _cloudflare_payload,
         "google": _google_payload,
         "gemini": _gemini_payload,
+        "google_flow": _google_flow_payload,
         "llm_api": _llm_api_payload,
         "copilot": _copilot_payload,
         "grok": _grok_payload,
@@ -773,6 +815,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path in {"/quota/cloudflare", "/v1/quota/cloudflare"}:
             self._write_json(_cloudflare_payload(require_session=True))
+            return
+        if parsed.path in {"/quota/google-flow", "/v1/quota/google-flow"}:
+            self._write_json(_google_flow_payload(require_session=True))
             return
         self._write_json({"error": "not_found", "path": parsed.path}, status=404)
 

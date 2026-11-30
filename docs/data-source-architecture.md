@@ -16,6 +16,7 @@ It should not automate browser windows in the background. A browser may be opene
 | Claude Platform API credit | Browser cookie for `platform.claude.com` (`sessionKey`) | `https://platform.claude.com/api/organizations/{orgId}/prepaid/credits` | JSON | No |
 | Codex / ChatGPT | Browser cookie for `chatgpt.com`, then web access token | `https://chatgpt.com/backend-api/codex/usage` | JSON | No |
 | Gemini App | Chrome Google cookies plus page request tokens | `https://gemini.google.com/_/BardChatUi/data/batchexecute` | batchexecute JSON frames | No |
+| Google Flow | Chrome Google cookies plus page request tokens | `https://flow.google.com/_/AiSandboxAngularFrontend/data/batchexecute` (`rpcids=nzlxg`) | batchexecute JSON frames | No |
 | Google Code Assist / Gemini CLI | `~/.gemini/oauth_creds.json` | `https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota` | JSON | No |
 | Antigravity | Running Antigravity local sidecar plus local CSRF token | `https://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary` | gRPC-web JSON | No |
 | Antigravity fallback | `agy` CLI and local logs | `agy /usage`, `~/.gemini/antigravity-cli/log` | CLI text / log text | No |
