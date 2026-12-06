@@ -47,6 +47,30 @@ class GoogleBillingTests(unittest.TestCase):
             google_billing.normalize_developer_credits(
                 [applied_grant("invalid", ["USD", 1], 300)], ACCOUNT, now=100)
 
+    def test_jspb_zero_and_null_money_fields_parse_and_fail_closed(self):
+        rows = [
+            applied_grant("spent", ["NZD"], 300),
+            applied_grant("cents_only", ["NZD", None, 500000000], 400),
+            applied_grant("whole_only", ["NZD", 10], 500),
+            applied_grant("trailing_null", ["NZD", 2, None], 600),
+        ]
+        record = google_billing.normalize_developer_credits(rows, ACCOUNT, now=100)
+        self.assertEqual(record["currency"], "NZD")
+        self.assertAlmostEqual(record["promotional_balance"], 12.5)
+        self.assertEqual([g["remaining"] for g in record["grants"]], [0.0, 0.5, 10.0, 2.0])
+
+        all_spent = google_billing.normalize_developer_credits(
+            [applied_grant("spent_only", ["NZD"], 300)], ACCOUNT, now=100
+        )
+        self.assertEqual(all_spent["currency"], "NZD")
+        self.assertEqual(all_spent["promotional_balance"], 0.0)
+
+        for bad in ([], ["NZD", True], ["NZD", -1], ["NZD", 0, 1_000_000_000], ["NZD", 1, 2, 3], [None, 1]):
+            with self.subTest(bad=bad), self.assertRaises(api_credits._CollectorError):
+                google_billing.normalize_developer_credits(
+                    [applied_grant("bad", bad, 300)], ACCOUNT, now=100
+                )
+
     def test_google_binding_needs_explicit_consent_and_prepay_is_unknown(self):
         def binding(allowed):
             return api_credits.AccountBinding("google", "Chrome/Default",

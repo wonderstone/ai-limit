@@ -30,10 +30,11 @@ def _billing_id(value):
 
 
 def _money(value):
-    if not isinstance(value, list) or not 2 <= len(value) <= 3:
+    if not isinstance(value, list) or not 1 <= len(value) <= 3:
         raise _CollectorError("google_credit_response_invalid")
-    currency, units = value[:2]
-    nanos = value[2] if len(value) == 3 else 0
+    currency = value[0]
+    units = 0 if len(value) < 2 or value[1] is None else value[1]
+    nanos = 0 if len(value) < 3 or value[2] is None else value[2]
     if (not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency)
             or type(units) is not int or not 0 <= units <= 1_000_000_000
             or type(nanos) is not int or not 0 <= nanos < 1_000_000_000):

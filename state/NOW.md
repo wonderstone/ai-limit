@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-11-30 18:04 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-07 00:09 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 均已对齐并安装 Team 固定签名的 `0.3.73（377）`：新增 Google Flow 实时额度与精确重置时间戳采集（`flow.google.com RPC nzlxg`），已上线 `GET /v1/quota/google-flow` 与 `providers.google_flow` 并在 Google 浮窗卡片同行显示。
+Air / Mini 均已对齐并安装 Team 固定签名的 `0.3.74（378）`：修复 Google Developer Program 赠金归零时 JSPB 省略零值字段（`["NZD"]` / `["NZD", None, nanos]`）导致的 `google_credit_response_invalid` 刷新失败，并在下拉菜单补上 `打开 Google API 赠金页`（`me.developers.google.com/benefits`）直达入口；已本地提交（未推送，待主人拍板是否推 `origin/main`）。
 
 ## 当前目标
 

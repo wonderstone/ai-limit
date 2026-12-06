@@ -139,6 +139,7 @@ _VENICE_API_URL = "https://venice.ai/settings/api"
 _RUNNINGHUB_URL = "https://www.runninghub.ai/"
 _CLOUDFLARE_CREDITS_URL = "https://dash.cloudflare.com/?to=/:account/ai/ai-gateway/credits"
 _GOOGLE_QUOTA_DOCS_URL = "https://antigravity.google/docs/cli-credits"
+_GOOGLE_API_CREDITS_URL = "https://me.developers.google.com/benefits"
 _GEMINI_APP_USAGE_URL = "https://gemini.google.com/usage"
 _GOOGLE_FLOW_URL = "https://flow.google.com/"
 _LAUNCH_AGENT_LABEL = "com.zhuchenxi.ai-limit"
@@ -1860,6 +1861,10 @@ class AiLimitApp(rumps.App):
             "打开 Google 配额说明页" if lang == "zh" else "Open Google quota docs",
             callback=lambda _: webbrowser.open(_GOOGLE_QUOTA_DOCS_URL),
         )
+        self._google_credits_dash = rumps.MenuItem(
+            "打开 Google API 赠金页" if lang == "zh" else "Open Google API credits",
+            callback=lambda _: webbrowser.open(_GOOGLE_API_CREDITS_URL),
+        )
         self._gemini_dash = rumps.MenuItem(
             "打开 Gemini App 用量页" if lang == "zh" else "Open Gemini App usage",
             callback=lambda _: webbrowser.open(_GEMINI_APP_USAGE_URL),
@@ -1937,6 +1942,7 @@ class AiLimitApp(rumps.App):
             self._runninghub_dash,
             self._cloudflare_dash,
             self._google_dash,
+            self._google_credits_dash,
             self._gemini_dash,
             self._google_flow_dash,
             self._copilot_dash,
@@ -4437,6 +4443,8 @@ class AiLimitApp(rumps.App):
         self._runninghub_dash.title = _tr(lang, "打开 RunningHub", "Open RunningHub")
         self._cloudflare_dash.title = _tr(lang, "打开 Cloudflare 额度页", "Open Cloudflare credits")
         self._google_dash.title = _tr(lang, "打开 Google 配额说明页", "Open Google quota docs")
+        if hasattr(self, "_google_credits_dash"):
+            self._google_credits_dash.title = _tr(lang, "打开 Google API 赠金页", "Open Google API credits")
         self._gemini_dash.title = _tr(lang, "打开 Gemini App 用量页", "Open Gemini App usage")
         if hasattr(self, "_google_flow_dash"):
             self._google_flow_dash.title = _tr(lang, "打开 Google Flow", "Open Google Flow")
