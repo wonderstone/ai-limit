@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-07 00:09 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-07 15:12 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 均已对齐并安装 Team 固定签名的 `0.3.74（378）`：修复 Google Developer Program 赠金归零时 JSPB 省略零值字段（`["NZD"]` / `["NZD", None, nanos]`）导致的 `google_credit_response_invalid` 刷新失败，并在下拉菜单补上 `打开 Google API 赠金页`（`me.developers.google.com/benefits`）直达入口；已本地提交（未推送，待主人拍板是否推 `origin/main`）。
+Air / Mini 均已对齐并安装 Team 固定签名的 `0.3.75（379）`：上线 Grok 固定配置菜单栏观测共享回退（API 进程遇 `grok_profile_unavailable` / `keychain_locked` / `browser_key_unavailable` 时安全消费 <=300s 的菜单栏签名 App 实时读数），解决 Mini 上 `/v1/quota/grok` 与 `worker_ledger.py quota`（`xai` / `cursor`）读不到的问题；已本地提交（未推送，待主人拍板是否推 `origin/main`）。
 
 ## 当前目标
 

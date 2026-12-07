@@ -79,6 +79,7 @@ from ai_limit.providers import (
     GoogleQuotaAuthError,
     GoogleQuotaError,
     GROK_USAGE_URL,
+    grok_widget_profile,
     GrokAuthError,
     GrokUsageError,
     has_copilot_credentials,
@@ -1058,9 +1059,12 @@ def _fetch_copilot(lang):
 def _fetch_grok(lang):
     import socket, urllib.error
     try:
+        profile = grok_widget_profile()
         _ts, data = live_grok_usage()
+        shareable = bool(profile and profile == grok_widget_profile() and not data.get("page_snapshot"))
         summary = data.get("summary") or {}
         return {
+            **({"observed_at": _ts.isoformat().replace("+00:00", "Z"), "profile": profile} if shareable else {}),
             **({"page_observed_at": _ts.isoformat()} if data.get("page_snapshot") else {}),
             "left": summary.get("remaining_percent"),
             "used": summary.get("used_percent"),

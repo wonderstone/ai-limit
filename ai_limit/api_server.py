@@ -64,6 +64,7 @@ from ai_limit.providers import (  # noqa: E402
     live_gemini_app_usage,
     live_google_quota,
     live_grok_usage,
+    grok_widget_profile,
 )
 from ai_limit.claude_limits import claude_weekly_model_limits, claude_cloud_session_credits  # noqa: E402
 from ai_limit.api_credits import (  # noqa: E402
@@ -103,6 +104,7 @@ def _utc_now() -> str:
 _CLAUDE_WIDGET_CACHE_PATH = pathlib.Path.home() / ".ai-limit-menubar-cache.json"
 _CLAUDE_WIDGET_MAX_BYTES = 1024 * 1024
 _CLAUDE_WIDGET_MAX_AGE_SECONDS = 900
+_GROK_WIDGET_MAX_AGE_SECONDS = 300
 
 
 def _as_bool(value: str | None) -> bool:
@@ -306,12 +308,7 @@ def _widget_reset_ok(value: Any, now: dt.datetime) -> bool:
     return parsed is not None and parsed > now
 
 
-def _claude_widget_snapshot() -> dict[str, Any] | None:
-    """Return the menu bar widget's Claude numbers when provably fresh, else None.
-
-    Freshness comes only from the provider-specific ``claude.observed_at``; the
-    file-level ``cached_at`` moves on every save and proves nothing here.
-    """
+def _widget_cache_provider(provider: str) -> Any:
     try:
         path = _CLAUDE_WIDGET_CACHE_PATH
         info = path.lstat()
@@ -322,7 +319,19 @@ def _claude_widget_snapshot() -> dict[str, Any] | None:
         if len(blob) > _CLAUDE_WIDGET_MAX_BYTES:
             return None
         raw = json.loads(blob.decode("utf-8"))
-        claude = raw.get("claude") if isinstance(raw, dict) else None
+        return raw.get(provider) if isinstance(raw, dict) else None
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _claude_widget_snapshot() -> dict[str, Any] | None:
+    """Return the menu bar widget's Claude numbers when provably fresh, else None.
+
+    Freshness comes only from the provider-specific ``claude.observed_at``; the
+    file-level ``cached_at`` moves on every save and proves nothing here.
+    """
+    try:
+        claude = _widget_cache_provider("claude")
         if not isinstance(claude, dict) or claude.get("source") != "browser":
             return None
         if any(claude.get(key) for key in ("error", "stale_reason", "keychain_locked", "browser_key_unavailable")):
@@ -648,6 +657,75 @@ def _copilot_payload() -> dict[str, Any]:
         return {"provider": "copilot", "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}
 
 
+def _grok_widget_snapshot() -> dict[str, Any] | None:
+    """Return the menu bar widget's Grok numbers when profile-pinned and fresh."""
+    row = _widget_cache_provider("grok")
+    profile = grok_widget_profile()
+    if not profile or not isinstance(row, dict) or row.get("profile") != profile:
+        return None
+    if (
+        row.get("source") != "grok.com GrokBuildBilling/GetGrokCreditsConfig"
+        or any(
+            row.get(k)
+            for k in (
+                "error",
+                "stale_reason",
+                "page_observed_at",
+                "browser_key_unavailable",
+                "keychain_locked",
+            )
+        )
+    ):
+        return None
+    now = dt.datetime.now(dt.timezone.utc)
+    observed = _widget_time(row.get("observed_at"))
+    reset = _widget_time(row.get("reset"))
+    percent = _widget_percent(row.get("left"))
+    if (
+        row.get("window") != "weekly"
+        or percent is None
+        or reset is None
+        or reset <= now
+        or observed is None
+        or not 0 <= (now - observed).total_seconds() <= _GROK_WIDGET_MAX_AGE_SECONDS
+    ):
+        return None
+    products = (
+        [
+            {key: item.get(key) for key in ("product", "display_name", "used_percent")}
+            for item in (row.get("products") or [])[:32]
+            if isinstance(item, dict) and _widget_percent(item.get("used_percent")) is not None
+        ]
+        if isinstance(row.get("products"), list)
+        else []
+    )
+    summary = {
+        "remaining_percent": percent,
+        "used_percent": 100 - percent,
+        "reset_time": row["reset"],
+        "window": "weekly",
+        "product_count": len(products),
+    }
+    return {
+        "provider": "grok",
+        "available": True,
+        "source": row["source"],
+        "observed_at": row["observed_at"],
+        "window": "weekly",
+        "remaining_percent": percent,
+        "used_percent": 100 - percent,
+        "reset_time": row["reset"],
+        "summary": summary,
+        "products": products,
+        "cache": {
+            "status": "widget-hit",
+            "observed_at": row["observed_at"],
+            "age_seconds": round((now - observed).total_seconds(), 3),
+            "ttl_seconds": _GROK_WIDGET_MAX_AGE_SECONDS,
+        },
+    }
+
+
 def _grok_payload() -> dict[str, Any]:
     try:
         observed_at, data = live_grok_usage(timeout=5)
@@ -666,6 +744,14 @@ def _grok_payload() -> dict[str, Any]:
             "products": data.get("products") or [],
         }
     except (GrokAuthError, GrokUsageError) as exc:
+        if getattr(exc, "error_code", None) in {
+            "grok_profile_unavailable",
+            "keychain_locked",
+            "browser_key_unavailable",
+        }:
+            snapshot = _grok_widget_snapshot()
+            if snapshot is not None:
+                return snapshot
         return {"provider": "grok", "available": False, "observed_at": _utc_now(), "error": str(exc)}
     except Exception as exc:  # noqa: BLE001
         return {"provider": "grok", "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}

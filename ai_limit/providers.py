@@ -3653,6 +3653,14 @@ def has_grok_cookies() -> bool:
     return True
 
 
+def grok_widget_profile() -> str | None:
+    """A widget reading can be shared only when an explicit profile is pinned."""
+    try:
+        return GROK_CHROME_PROFILE_PATH.read_text(encoding="utf-8").strip() or None
+    except (OSError, UnicodeError):
+        return None
+
+
 def live_grok_usage(timeout: int = CLAUDE_WEB_TIMEOUT_SEC):
     import urllib.error
     import urllib.request
