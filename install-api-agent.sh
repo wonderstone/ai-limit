@@ -55,7 +55,8 @@ cat > "$PLIST" <<EOF
   <key>KeepAlive</key>
   <dict><key>SuccessfulExit</key><false/></dict>
   <key>ThrottleInterval</key><integer>30</integer>
-  <key>ProcessType</key><string>Background</string>
+  <!-- Standard avoids macOS PRIO_DARWIN_BG (PRI=4T) CPU/IO throttling that starves /health and /v1/quota under high host load. -->
+  <key>ProcessType</key><string>Standard</string>
   <key>StandardOutPath</key><string>$LOG_DIR/api-server.log</string>
   <key>StandardErrorPath</key><string>$LOG_DIR/api-server.err.log</string>
 </dict>
