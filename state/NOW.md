@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-07 15:12 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-09 12:00 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 均已对齐并安装 Team 固定签名的 `0.3.75（379）`：上线 Grok 固定配置菜单栏观测共享回退（API 进程遇 `grok_profile_unavailable` / `keychain_locked` / `browser_key_unavailable` 时安全消费 <=300s 的菜单栏签名 App 实时读数），解决 Mini 上 `/v1/quota/grok` 与 `worker_ledger.py quota`（`xai` / `cursor`）读不到的问题；已本地提交（未推送，待主人拍板是否推 `origin/main`）。
+Air / Mini 与 `origin/main` 均已对齐并安装 Team 固定签名的 `0.3.76（380）`：修复 `/v1/quota` 挂死与 8s 抖动（每探针防重入 + 逾期快跳 + 15 分钟有界 stale 回退 + socket 超时/BrokenPipe 护栏）、新增 `google`/`gemini` 菜单栏观测回退与 Chrome TCC 权限错误码区分、修复 Copilot 凭据查找超时误报未登录、点「立即刷新」穿透 Google Flow / Gemini App 120s 缓存，并接入 18790 实时总控台任务看板。
 
 ## 当前目标
 
@@ -12,7 +12,7 @@ Air / Mini 均已对齐并安装 Team 固定签名的 `0.3.75（379）`：上线
 
 ## 进行中
 
-- 窗口拖到笔记本屏后不再跳回（0.3.56 已修） / 用户 / 下一步：用户实际拖一次确认
+- 无（当前看板全部推进项均已闭环；详见 `state/IMPROVEMENTS.md` 与 `http://127.0.0.1:18790/`）
 
 ## 等你拍板
 
@@ -22,14 +22,14 @@ Air / Mini 均已对齐并安装 Team 固定签名的 `0.3.75（379）`：上线
 
 ## 卡住
 
-- Mini 端 Chrome/钥匙串读取限制（Gemini App `authorization denied`、Google AI Studio `google_credit_cookie_unavailable`、Cloudflare Canary `HTTP 403`）需在 Mini 本机确认浏览器登录态或钥匙串权限；Google AI Ultra 已恢复活跃，5 笔开发者月度赠金已领齐（NZ$142.40，2027-04-07 起到期），预付款 NZ$10.00 有意未纳入购买余额解析
+- 无（Mini Chrome Canary `platform.claude.com` 已恢复 `status=ok`）
 
 ## 最近决定
 
-- 本轮由 `air-antigravity-ai-limit` 接手 `0.3.69` 收口、补界面版本号与修复信息缺失；Mini `mini-codex-ai-limit` 已停改并交接校验补丁
-- 不经用户同意不推送、不开 PR
+- **发版后自动统一推送并双机拉齐（Tristan 2026-12-09 定）**：今后 `ai-limit` 升级发版并独立复审通过后，立刻统一 `git push origin main` 并将 Air / Mini 双机代码与 Team 签名包拉齐，不再逐版停下等推送确认
+- **数据源过期 / 登录态丢失归属铁律（Tristan 2026-12-08 23:32 定）**：`ai-limit` 数据源过期与浏览器登录态丢失由 `ai-limit 总控` 管到底并优先自主排查恢复；确需人工登录（`needs_human`）时，由 `ai-limit 总控` 直接告知 Tristan（离开模式开启时同步发 `notice` 到手机，写明主机、浏览器与页面），绝不把「请去登录」踢回给上报的 AIX 角色（如沈知微）；给上报方的回执只报一句状态（如 `needs_human: 已直接通知 Tristan 在 Mac mini Chrome Canary 重登 platform.claude.com`）
+- 窗口拖到笔记本屏不再跳回（`0.3.56` 已修）已由 Tristan 2026-12-09 真机确认无问题并销项
 - 按 Astra 总控流程：派工前精简 TaskGraph，按实时目录选择 Sol/Terra Worker 与推理强度，记录 internal/external 通道，独立复审后最终验收
-- 0.3.57 是另一会话的 Claude 浏览器配置修复；OpenAI 额度读取修复归入 0.3.58
 - RunningHub 只显示积分（附到期时间）和钱包，不再显示 RH 币
 
 ## 先读

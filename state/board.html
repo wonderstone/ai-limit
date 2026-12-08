@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ai-limit 任务看板</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fbfaf7,#0f171b);--card:light-dark(#fff,#16222a);--ink:light-dark(#141414,#e8eef1);
+--mute:light-dark(#5d6870,#98a9b3);--rule:light-dark(#e3e6e8,#26353d);--red:#d4241b;--code:light-dark(#f1f3f4,#1d2b33);
+--done:light-dark(#2f7391,#6fb2d2);--doing:light-dark(#b07d0b,#e2b84a);--wait:light-dark(#d4241b,#ff6a5f);--todo:light-dark(#8a959d,#6d7d86)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Segoe UI",sans-serif}
+main{max-width:1320px;margin:0 auto;padding:28px clamp(14px,3vw,40px) 48px}
+.top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px 24px;margin-bottom:14px}
+.tab{display:inline-block;background:var(--red);color:#fff;font-weight:600;font-size:12px;padding:3px 9px;margin-bottom:8px;letter-spacing:.04em}
+h1{font:700 clamp(26px,3.4vw,36px)/1.1 ui-serif,"Songti SC",Georgia,serif;margin:0}
+.sub{color:var(--mute);font-size:13px;margin-top:6px}
+.bar{display:flex;height:10px;border-radius:5px;overflow:hidden;margin:4px 0 12px;background:var(--rule)}
+.bar div{font-size:0}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:22px}
+.tools button{font:inherit;font-size:13px;display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:0 12px;border:1px solid var(--rule);background:var(--card);color:var(--ink);border-radius:17px;cursor:pointer}
+.tools button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.tools input{flex:1 1 200px;max-width:320px;font:inherit;font-size:13px;min-height:34px;padding:0 12px;border:1px solid var(--rule);border-radius:17px;background:var(--card);color:var(--ink)}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block}
+h2{font:600 15px/1.2 inherit;margin:26px 0 10px;color:var(--mute);letter-spacing:.06em;display:flex;align-items:center;gap:10px}
+h2::after{content:"";flex:1;border-top:1px solid var(--rule)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--rule);border-left:4px solid var(--todo);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.c-done{border-left-color:var(--done)}.c-doing{border-left-color:var(--doing)}.c-wait{border-left-color:var(--wait)}
+.card header{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.num{color:var(--mute);font-variant-numeric:tabular-nums;font-size:13px}
+h3{margin:0;font-size:15px;font-weight:600;flex:1 1 auto}
+.chip{font-size:11px;font-weight:600;padding:2px 8px;border-radius:10px;color:#fff;white-space:nowrap}
+.act{font-size:11px;font-weight:600;padding:1px 7px;border-radius:10px;border:1px solid var(--rule);color:var(--mute);white-space:nowrap}
+.timer{font-size:11px;font-weight:600;padding:1px 7px;border-radius:10px;background:var(--code);color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap}
+.timer.is-overdue{background:var(--wait);color:#fff}
+.s-done{background:var(--done)}.s-doing{background:var(--doing)}.s-wait{background:var(--wait)}.s-todo{background:var(--todo)}
+.latest{margin:0;font-size:13.5px;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer}
+.latest.full{-webkit-line-clamp:unset}
+.open .latest{-webkit-line-clamp:8}
+.when{color:var(--mute);font-variant-numeric:tabular-nums;margin-right:6px}
+.scope{font-size:12px;color:var(--mute)}
+code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--code);padding:0 4px;border-radius:4px;word-break:break-all}
+details{font-size:12.5px;color:var(--mute)}
+details summary{cursor:pointer;width:max-content}
+details p{margin:6px 0 0;max-height:220px;overflow:auto}
+.empty{color:var(--mute)}
+.hide{display:none!important}
+.foot{margin-top:28px;font-size:12px;color:var(--mute)}
+@media(max-width:520px){.grid{grid-template-columns:1fr}}
+</style></head><body><main>
+<div class="top"><div><h1>ai-limit 任务看板</h1>
+<div class="sub">更新 2026-12-09 11:59 NZDT · 生成于 11:59<span class="gen-age" data-gen-iso="2026-12-09T11:59:40+13:00">（距今 0 分钟）</span> · 共 8 项 · 由 <code>IMPROVEMENTS.md</code> 自动生成</div></div></div>
+<div class="bar" role="img" aria-label="各状态数量"><div class="s-done" style="flex:8" title="已完成 8">8</div></div>
+<div class="tools" role="group" aria-label="筛选"><button data-f="all" aria-pressed="true">全部 <b>8</b></button><button data-f="wait" aria-pressed="false"><span class="dot s-wait"></span>等主人 <b>0</b></button><button data-f="doing" aria-pressed="false"><span class="dot s-doing"></span>进行中 <b>0</b></button><button data-f="todo" aria-pressed="false"><span class="dot s-todo"></span>未开始 <b>0</b></button><button data-f="done" aria-pressed="false"><span class="dot s-done"></span>已完成 <b>8</b></button><input id="q" type="search" placeholder="搜编号、标题、内容"></div>
+<section class="open"><h2>未完成 · 0</h2><div class="grid"><p class="empty">没有未完成的事项。</p></div></section>
+<section><h2>已完成 · 8（新的在前）</h2><div class="grid"><article class="card c-done" data-s="done" data-q="#8 0.3.74：修复 Google 赠金归零解析并补下拉菜单入口 a57de77 已推送 origin/main 并部署双机"><header><span class="num">#8</span><h3>0.3.74：修复 Google 赠金归零解析并补下拉菜单入口</h3><span class="chip s-done">已完成</span></header><p class="latest">a57de77 已推送 origin/main 并部署双机</p></article><article class="card c-done" data-s="done" data-q="#7 0.3.75：Mini Grok/Cursor 合并额度菜单栏观测共享回退 5b643d5 已部署双机，Mini worker_ledger.py quota xai/cursor 恢复 ok"><header><span class="num">#7</span><h3>0.3.75：Mini Grok/Cursor 合并额度菜单栏观测共享回退</h3><span class="chip s-done">已完成</span></header><p class="latest">5b643d5 已部署双机，Mini worker_ledger.py quota xai/cursor 恢复 ok</p></article><article class="card c-done" data-s="done" data-q="#6 窗口拖到笔记本屏不再跳回真机确认（0.3.56 已修） Tristan 2026-12-09 真机确认无问题并销项"><header><span class="num">#6</span><h3>窗口拖到笔记本屏不再跳回真机确认（0.3.56 已修）</h3><span class="chip s-done">已完成</span></header><p class="latest">Tristan 2026-12-09 真机确认无问题并销项</p></article><article class="card c-done" data-s="done" data-q="#5 推送本地提交 5b643d5（0.3.75）及即将完成的 0.3.76 到 origin/main 已按 2026-12-09 新规随 0.3.76 统一推送 origin/main 并拉齐 Air / Mini"><header><span class="num">#5</span><h3>推送本地提交 5b643d5（0.3.75）及即将完成的 0.3.76 到 origin/main</h3><span class="chip s-done">已完成</span></header><p class="latest">已按 2026-12-09 新规随 0.3.76 统一推送 origin/main 并拉齐 Air / Mini</p></article><article class="card c-done" data-s="done" data-q="#4 Mini Chrome Canary 重登 platform.claude.com 恢复 claude.api_credit Mini 实测 credit.claude 已恢复 status=ok（2026-12-08T22:38Z）"><header><span class="num">#4</span><h3>Mini Chrome Canary 重登 platform.claude.com 恢复 claude.api_credit</h3><span class="chip s-done">已完成</span></header><p class="latest">Mini 实测 credit.claude 已恢复 status=ok（2026-12-08T22:38Z）</p></article><article class="card c-done" data-s="done" data-q="#3 核查 Mini LaunchAgent 下 copilot 偶发 sign-in not found 0.3.76 (380) 已区分 subprocess.TimeoutExpired 报瞬态 CopilotQuotaError（3s 超时）而非误报未登录，配合 stale 回退自愈"><header><span class="num">#3</span><h3>核查 Mini LaunchAgent 下 copilot 偶发 sign-in not found</h3><span class="chip s-done">已完成</span></header><p class="latest">0.3.76 (380) 已区分 subprocess.TimeoutExpired 报瞬态 CopilotQuotaError（3s 超时）而非误报未登录，配合 stale 回退自愈</p></article><article class="card c-done" data-s="done" data-q="#2 点「立即刷新」穿透 Google Flow / Gemini App 120s 内存缓存 0.3.76 (380) 已将 force=force_api_refresh 接通 Google Flow 与 Gemini App 120s 内存缓存"><header><span class="num">#2</span><h3>点「立即刷新」穿透 Google Flow / Gemini App 120s 内存缓存</h3><span class="chip s-done">已完成</span></header><p class="latest">0.3.76 (380) 已将 force=force_api_refresh 接通 Google Flow 与 Gemini App 120s 内存缓存</p></article><article class="card c-done" data-s="done" data-q="#1 修复 Mini /v1/quota 挂死与 8s 超时抖动（handler 护栏 + 独立探针缓存/stale 回退 + gemini/google_flow 菜单栏观测回退） 0.3.76 (380) 已修复并经 2 轮独立复审 PASS：防重入 + 逾期快跳 + 有界 stale 回退 + google/gemini 菜单栏回退与 TCC 错误码区分 + socket/BrokenPipe 护栏"><header><span class="num">#1</span><h3>修复 Mini /v1/quota 挂死与 8s 超时抖动（handler 护栏 + 独立探针缓存/stale 回退 + gemini/google_flow 菜单栏观测回退）</h3><span class="chip s-done">已完成</span></header><p class="latest">0.3.76 (380) 已修复并经 2 轮独立复审 PASS：防重入 + 逾期快跳 + 有界 stale 回退 + google/gemini 菜单栏回退与 TCC 错误码区分 + socket/BrokenPipe 护栏</p></article></div></section>
+<p class="foot">点卡片正文可展开全文；「此前经过」收起历史。</p>
+</main>
+<script>
+(()=>{let f="all";const q=document.getElementById("q"),cards=[...document.querySelectorAll(".card")];
+const apply=()=>{const t=q.value.trim().toLowerCase();cards.forEach(c=>c.classList.toggle("hide",(f!=="all"&&c.dataset.s!==f)||(t&&!c.dataset.q.toLowerCase().includes(t))));
+document.querySelectorAll("section").forEach(s=>s.classList.toggle("hide",!s.querySelector(".card:not(.hide)")&&!s.querySelector(".empty")))};
+document.querySelector(".tools").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;f=b.dataset.f;document.querySelectorAll(".tools button").forEach(x=>x.setAttribute("aria-pressed",x===b));apply()});
+q.addEventListener("input",apply);
+document.addEventListener("click",e=>{const p=e.target.closest(".latest");if(p)p.classList.toggle("full")});
+const fmtM=m=>m<60?`${m} 分钟`:`${Math.floor(m/60)} 小时 ${m%60} 分钟`;
+const tick=()=>{const now=Date.now();
+const g=document.querySelector(".gen-age[data-gen-iso]");
+if(g){const t=Date.parse(g.dataset.genIso);if(!isNaN(t)){const dm=Math.max(0,Math.floor((now-t)/60000));g.textContent=`（距今 ${fmtM(dm)}）`;}}
+document.querySelectorAll(".timer[data-started-iso]").forEach(el=>{const t=Date.parse(el.dataset.startedIso);if(isNaN(t))return;
+const dm=Math.max(0,Math.floor((now-t)/60000)),est=parseInt(el.dataset.estMin||"",10);
+if(!isNaN(est)&&est>0){const ov=dm>=est;el.classList.toggle("is-overdue",ov);el.textContent=ov?`超时 ${dm}m/估 ${est}m`:`已用 ${dm}m/估 ${est}m`;}
+else{el.textContent=`已用 ${dm}m`;}});};
+tick();setInterval(tick,30000);})();
+</script></body></html>

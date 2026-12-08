@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import copy
 import datetime as dt
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -17,6 +18,8 @@ import os
 import pathlib
 import stat
 import sys
+import threading
+import time
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -51,6 +54,7 @@ from ai_limit.providers import (  # noqa: E402
     has_runninghub_api_key,
     has_venice_api_key,
     has_cloudflare_cookies,
+    gemini_app_cookie_status,
     has_gemini_app_cookies,
     has_google_oauth_creds,
     live_claude_plan,
@@ -93,8 +97,52 @@ DEFAULT_PORT = 17655
 CODEX_CACHE_TTL_SECONDS = int(os.environ.get("AI_LIMIT_API_CODEX_CACHE_TTL_SECONDS", "300") or "300")
 CODEX_DISK_STALE_SECONDS = int(os.environ.get("AI_LIMIT_API_CODEX_DISK_STALE_SECONDS", "3600") or "3600")
 AGGREGATE_DEADLINE_SECONDS = float(os.environ.get("AI_LIMIT_API_AGGREGATE_DEADLINE_SECONDS", "8") or "8")
+STALE_FALLBACK_MAX_AGE_SECONDS = float(os.environ.get("AI_LIMIT_API_STALE_FALLBACK_MAX_AGE_SECONDS", "900") or "900")
+PROBE_IN_FLIGHT_EVICT_SECONDS = float(os.environ.get("AI_LIMIT_API_PROBE_EVICT_SECONDS", "60") or "60")
+HTTP_CLIENT_SOCKET_TIMEOUT_SECONDS = float(os.environ.get("AI_LIMIT_API_SOCKET_TIMEOUT_SECONDS", "15") or "15")
 _CODEX_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _CODEX_DISK_CACHE_PATH = pathlib.Path.home() / ".cache" / "ai-limit" / "codex-quota-api-cache.json"
+_PROBE_LOCK = threading.Lock()
+_PROBE_IN_FLIGHT: dict[str, tuple[Any, concurrent.futures.Future, float]] = {}
+_LAST_GOOD_PROVIDERS: dict[str, tuple[float, dict[str, Any]]] = {}
+_TRANSIENT_ERROR_MARKERS = (
+    "timed out",
+    "timeout",
+    "超时",
+    "deadline",
+    "connection reset",
+    "broken pipe",
+    "temporary failure",
+    "network unreachable",
+    "name or service not known",
+    "nodename nor servname",
+)
+_AUTH_ERROR_MARKERS = (
+    "auth",
+    "sign-in",
+    "sign in",
+    "cookie",
+    "expired",
+    "401",
+    "403",
+    "mismatch",
+    "binding",
+    "permission",
+    "keychain",
+    "登录",
+    "失效",
+    "过期",
+    "权限",
+    "钥匙串",
+    "鉴权",
+    "绑定",
+)
+_GEMINI_LOCAL_ACCESS_ERROR_CODES = {
+    "chrome_cookie_permission_denied",
+    "keychain_locked",
+    "browser_key_unavailable",
+    "gemini_cookie_unavailable",
+}
 
 
 def _utc_now() -> str:
@@ -105,6 +153,7 @@ _CLAUDE_WIDGET_CACHE_PATH = pathlib.Path.home() / ".ai-limit-menubar-cache.json"
 _CLAUDE_WIDGET_MAX_BYTES = 1024 * 1024
 _CLAUDE_WIDGET_MAX_AGE_SECONDS = 900
 _GROK_WIDGET_MAX_AGE_SECONDS = 300
+_WIDGET_FALLBACK_MAX_AGE_SECONDS = 300
 
 
 def _as_bool(value: str | None) -> bool:
@@ -432,7 +481,7 @@ def _deepseek_payload() -> dict[str, Any] | None:
     if not has_deepseek_api_key():
         return None
     try:
-        observed_at, data = live_deepseek_balance()
+        observed_at, data = live_deepseek_balance(timeout=5)
         balances = data.get("balance_infos") or []
         return {
             "provider": "deepseek",
@@ -520,38 +569,143 @@ def _cloudflare_payload(*, require_session: bool = False) -> dict[str, Any] | No
         return {"provider": "cloudflare", "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}
 
 
+def _google_widget_snapshot() -> dict[str, Any] | None:
+    """Return the menu bar widget's Google (Antigravity) quota when fresh."""
+    row = _widget_cache_provider("google")
+    if not isinstance(row, dict) or row.get("quota_state") != "live":
+        return None
+    if any(row.get(k) for k in ("error", "stale_reason", "unavailable_reason")):
+        return None
+    now = dt.datetime.now(dt.timezone.utc)
+    observed = _widget_time(row.get("observed_at"))
+    if observed is None or not 0 <= (now - observed).total_seconds() <= _WIDGET_FALLBACK_MAX_AGE_SECONDS:
+        return None
+    buckets = row.get("buckets")
+    groups = row.get("quota_groups")
+    if not isinstance(buckets, list) or not buckets or not isinstance(groups, list) or not groups:
+        return None
+    summary = row.get("summary") if isinstance(row.get("summary"), dict) else {
+        "remaining_percent": row.get("daily_left"),
+        "reset_time": row.get("daily_reset"),
+        "bucket_count": row.get("bucket_count", len(buckets)),
+        "group_count": row.get("group_count", len(groups)),
+        "quota_state": "live",
+    }
+    primary = row.get("primary") if isinstance(row.get("primary"), dict) else {}
+    return {
+        "provider": "google",
+        "available": True,
+        "observed_at": row["observed_at"],
+        "source": row.get("source") or "google_quota",
+        "summary": summary,
+        "primary": primary,
+        "groups": groups,
+        "buckets": buckets,
+        "antigravity": row.get("antigravity") if isinstance(row.get("antigravity"), dict) else {},
+        "cache": {
+            "status": "widget-hit",
+            "observed_at": row["observed_at"],
+            "age_seconds": round((now - observed).total_seconds(), 3),
+            "ttl_seconds": _WIDGET_FALLBACK_MAX_AGE_SECONDS,
+        },
+    }
+
+
 def _google_payload() -> dict[str, Any] | None:
     if not has_google_oauth_creds():
         return None
     try:
-        observed_at, data = live_google_quota()
+        observed_at, data = live_google_quota(timeout=5)
+        summary = data.get("summary") or {}
+        if summary.get("quota_state") != "live":
+            snapshot = _google_widget_snapshot()
+            if snapshot is not None:
+                return snapshot
         return {
             "provider": "google",
             "available": True,
             "observed_at": observed_at.isoformat().replace("+00:00", "Z"),
             "source": data.get("source") or "google_quota",
-            "summary": data.get("summary") or {},
+            "summary": summary,
             "primary": data.get("primary") or {},
             "groups": data.get("quota_groups") or [],
             "buckets": data.get("buckets") or [],
             "antigravity": data.get("antigravity") or {},
         }
-    except (GoogleQuotaAuthError, GoogleQuotaError) as exc:
+    except GoogleQuotaAuthError as exc:
+        return {"provider": "google", "available": False, "observed_at": _utc_now(), "error": str(exc)}
+    except GoogleQuotaError as exc:
+        snapshot = _google_widget_snapshot()
+        if snapshot is not None:
+            return snapshot
         return {"provider": "google", "available": False, "observed_at": _utc_now(), "error": str(exc)}
 
 
+def _gemini_widget_snapshot() -> dict[str, Any] | None:
+    """Return the menu bar widget's Gemini App quota when provably fresh and verified."""
+    row = _widget_cache_provider("gemini")
+    if not isinstance(row, dict) or row.get("available") is not True or row.get("subscription_status") != "active":
+        return None
+    if any(row.get(k) for k in ("error", "stale_reason", "unavailable_reason", "keychain_locked", "browser_key_unavailable")):
+        return None
+    now = dt.datetime.now(dt.timezone.utc)
+    observed = _widget_time(row.get("observed_at"))
+    if observed is None or not 0 <= (now - observed).total_seconds() <= _WIDGET_FALLBACK_MAX_AGE_SECONDS:
+        return None
+    left = _widget_percent(row.get("left"))
+    buckets = row.get("buckets") if isinstance(row.get("buckets"), list) else []
+    if left is None and not buckets:
+        return None
+    summary = row.get("summary") if isinstance(row.get("summary"), dict) else {
+        "remaining_percent": left,
+        "used_percent": row.get("used"),
+        "reset_time": row.get("reset"),
+        "reset_text": row.get("reset_text"),
+        "bucket_count": row.get("bucket_count", len(buckets)),
+        "model_count": row.get("model_count", 0),
+    }
+    return {
+        "provider": "gemini",
+        "available": True,
+        "observed_at": row["observed_at"],
+        "source": row.get("source") or "gemini.google.com/usage",
+        "subscription_status": "active",
+        "plan": row.get("plan"),
+        "subscription_source": row.get("subscription_source"),
+        "cached": True,
+        "cache_age_seconds": round((now - observed).total_seconds(), 3),
+        "cache_stale": False,
+        "summary": summary,
+        "buckets": buckets,
+        "models": row.get("models") if isinstance(row.get("models"), list) else [],
+        "unavailable_reason": None,
+        "cache": {
+            "status": "widget-hit",
+            "observed_at": row["observed_at"],
+            "age_seconds": round((now - observed).total_seconds(), 3),
+            "ttl_seconds": _WIDGET_FALLBACK_MAX_AGE_SECONDS,
+        },
+    }
+
+
 def _gemini_payload() -> dict[str, Any] | None:
-    if not has_gemini_app_cookies():
-        # Dropping the provider entirely reads as "Gemini has no quota" to a
-        # dashboard; say why it is missing instead.
-        return {
+    has_cookies, cookie_err_code, cookie_err_msg = gemini_app_cookie_status()
+    if not has_cookies:
+        if cookie_err_code in _GEMINI_LOCAL_ACCESS_ERROR_CODES:
+            snapshot = _gemini_widget_snapshot()
+            if snapshot is not None:
+                return snapshot
+        payload: dict[str, Any] = {
             "provider": "gemini",
             "available": False,
             "observed_at": _utc_now(),
-            "error": "No Google cookies for gemini.google.com in Chrome",
+            "error": cookie_err_msg or "No Google cookies for gemini.google.com in Chrome",
         }
+        if cookie_err_code:
+            payload["error_code"] = cookie_err_code
+        return payload
     try:
-        observed_at, data = live_gemini_app_usage()
+        observed_at, data = live_gemini_app_usage(timeout=5)
         return {
             "provider": "gemini",
             "available": bool(data.get("available", True)),
@@ -569,6 +723,14 @@ def _gemini_payload() -> dict[str, Any] | None:
             "unavailable_reason": data.get("unavailable_reason"),
         }
     except GeminiAppUsageError as exc:
+        err_text = str(exc).lower()
+        local_access_err = bool(getattr(exc, "browser_key_unavailable", False)) or any(
+            m in err_text for m in ("authorization denied", "operation not permitted", "permission denied", "keychain")
+        )
+        if local_access_err:
+            snapshot = _gemini_widget_snapshot()
+            if snapshot is not None:
+                return snapshot
         return {"provider": "gemini", "available": False, "observed_at": _utc_now(), "error": str(exc)}
 
 
@@ -792,53 +954,173 @@ def _api_credits_timeout_payload() -> dict[str, Any]:
     return {"contract": API_CREDIT_CONTRACT, "providers": providers}
 
 
-def quota_payload(*, allow_app_server: bool = False) -> dict[str, Any]:
-    # Provider probes are independent remote operations. Running them serially
-    # made one slow source hold the entire aggregate endpoint for up to a
-    # minute, which in turn made healthy Claude/Codex observations look
-    # unavailable. Isolate them behind one bounded aggregate deadline.
-    probes = {
-        "claude": _claude_payload,
-        "codex": lambda: _codex_payload(allow_app_server=allow_app_server),
-        "deepseek": _deepseek_payload,
-        "venice": _venice_payload,
-        "runninghub": _runninghub_payload,
-        "cloudflare": _cloudflare_payload,
-        "google": _google_payload,
-        "gemini": _gemini_payload,
-        "google_flow": _google_flow_payload,
-        "llm_api": _llm_api_payload,
-        "copilot": _copilot_payload,
-        "grok": _grok_payload,
-        "api_credits": _api_credits_payload,
+def _record_last_good(name: str, payload: Any) -> None:
+    if name == "api_credits":
+        return
+    if not isinstance(payload, dict) or payload.get("available") is not True:
+        return
+    if payload.get("stale") or payload.get("cache_stale") is True:
+        return
+    if name == "google" and (payload.get("summary") or {}).get("quota_state") != "live":
+        return
+    if _widget_time(payload.get("observed_at")) is None:
+        return
+    with _PROBE_LOCK:
+        _LAST_GOOD_PROVIDERS[name] = (time.monotonic(), copy.deepcopy(payload))
+
+
+def _stale_fallback(name: str, reason: str, error_text: str) -> dict[str, Any] | None:
+    if name == "api_credits":
+        return None
+    with _PROBE_LOCK:
+        entry = _LAST_GOOD_PROVIDERS.get(name)
+    if entry is None:
+        return None
+    saved_at, snapshot = entry
+    mono_age = time.monotonic() - saved_at
+    obs_dt = _widget_time(snapshot.get("observed_at"))
+    if obs_dt is None:
+        return None
+    obs_age = (dt.datetime.now(dt.timezone.utc) - obs_dt).total_seconds()
+    if (
+        mono_age < 0
+        or mono_age > STALE_FALLBACK_MAX_AGE_SECONDS
+        or obs_age < -5
+        or obs_age > STALE_FALLBACK_MAX_AGE_SECONDS
+    ):
+        return None
+    result = copy.deepcopy(snapshot)
+    result["stale"] = True
+    result["stale_reason"] = reason
+    result["stale_error"] = error_text
+    result["cache"] = {
+        "status": "stale-fallback",
+        "observed_at": result.get("observed_at"),
+        "age_seconds": round(max(0.0, mono_age, obs_age), 3),
+        "ttl_seconds": STALE_FALLBACK_MAX_AGE_SECONDS,
     }
-    executor = concurrent.futures.ThreadPoolExecutor(max_workers=len(probes), thread_name_prefix="ai-limit-provider")
-    futures = {executor.submit(probe): name for name, probe in probes.items()}
-    done, pending = concurrent.futures.wait(futures, timeout=AGGREGATE_DEADLINE_SECONDS)
+    return result
+
+
+def _is_transient_probe_error(payload: Any) -> bool:
+    if not isinstance(payload, dict) or payload.get("available") is not False:
+        return False
+    if payload.get("keychain_locked") or payload.get("browser_key_unavailable"):
+        return False
+    error_code = str(payload.get("error_code") or "").lower()
+    if error_code and any(word in error_code for word in ("auth", "permission", "binding", "mismatch", "session", "keychain", "cookie")):
+        return False
+    text = str(payload.get("error") or "").lower()
+    if any(word in text for word in _AUTH_ERROR_MARKERS):
+        return False
+    return any(marker in text for marker in _TRANSIENT_ERROR_MARKERS)
+
+
+def _submit_probe(name: str, fn: Any, *, key: str | None = None) -> tuple[concurrent.futures.Future, bool]:
+    """Submit or reuse an in-flight probe; returns ``(future, already_overdue)``."""
+    slot = key or name
+    now_mono = time.monotonic()
+    with _PROBE_LOCK:
+        existing = _PROBE_IN_FLIGHT.get(slot)
+        if existing is not None:
+            existing_fn, existing_fut, started_at = existing
+            age = now_mono - started_at
+            if existing_fn is fn and not existing_fut.done() and age < PROBE_IN_FLIGHT_EVICT_SECONDS:
+                return existing_fut, age >= AGGREGATE_DEADLINE_SECONDS
+        fut: concurrent.futures.Future = concurrent.futures.Future()
+        _PROBE_IN_FLIGHT[slot] = (fn, fut, now_mono)
+
+    def _run() -> None:
+        try:
+            payload = fn()
+        except Exception as exc:  # noqa: BLE001
+            payload = {"provider": name, "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}
+        _record_last_good(name, payload)
+        with _PROBE_LOCK:
+            cur = _PROBE_IN_FLIGHT.get(slot)
+            if cur is not None and cur[1] is fut:
+                _PROBE_IN_FLIGHT.pop(slot, None)
+        if not fut.done():
+            fut.set_result(payload)
+
+    thread = threading.Thread(target=_run, name=f"ai-limit-probe-{name}", daemon=True)
+    try:
+        thread.start()
+    except Exception as exc:  # noqa: BLE001
+        with _PROBE_LOCK:
+            cur = _PROBE_IN_FLIGHT.get(slot)
+            if cur is not None and cur[1] is fut:
+                _PROBE_IN_FLIGHT.pop(slot, None)
+        if not fut.done():
+            fut.set_result({"provider": name, "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)})
+    return fut, False
+
+
+def _codex_probe_safe() -> dict[str, Any]:
+    return _codex_payload(allow_app_server=False)
+
+
+def _codex_probe_app_server() -> dict[str, Any]:
+    return _codex_payload(allow_app_server=True)
+
+
+def quota_payload(*, allow_app_server: bool = False) -> dict[str, Any]:
+    # Provider probes are independent remote operations. Deduplicate in-flight
+    # probes per provider (preventing hung sockets from accumulating threads or
+    # blocking subsequent requests), isolate them behind one bounded aggregate
+    # deadline, and fall back to a fresh-enough last-good reading marked stale
+    # on transient timeout.
+    probes = [
+        ("claude", "claude", _claude_payload),
+        ("codex", "codex:app_server" if allow_app_server else "codex",
+         _codex_probe_app_server if allow_app_server else _codex_probe_safe),
+        ("deepseek", "deepseek", _deepseek_payload),
+        ("venice", "venice", _venice_payload),
+        ("runninghub", "runninghub", _runninghub_payload),
+        ("cloudflare", "cloudflare", _cloudflare_payload),
+        ("google", "google", _google_payload),
+        ("gemini", "gemini", _gemini_payload),
+        ("google_flow", "google_flow", _google_flow_payload),
+        ("llm_api", "llm_api", _llm_api_payload),
+        ("copilot", "copilot", _copilot_payload),
+        ("grok", "grok", _grok_payload),
+        ("api_credits", "api_credits", _api_credits_payload),
+    ]
+    futures: dict[concurrent.futures.Future, str] = {}
+    overdue_names: list[str] = []
+    for name, slot, probe in probes:
+        fut, already_overdue = _submit_probe(name, probe, key=slot)
+        if already_overdue:
+            overdue_names.append(name)
+        else:
+            futures[fut] = name
+    done, pending = concurrent.futures.wait(futures, timeout=AGGREGATE_DEADLINE_SECONDS) if futures else (set(), set())
     providers: dict[str, Any] = {}
     for future in done:
         name = futures[future]
         try:
-            payload = future.result()
+            payload = copy.deepcopy(future.result())
         except Exception as exc:  # noqa: BLE001
             payload = {"provider": name, "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}
         if payload is not None:
+            if _is_transient_probe_error(payload):
+                fallback = _stale_fallback(name, "probe_error", str(payload.get("error") or ""))
+                if fallback is not None:
+                    payload = fallback
             providers[name] = payload
-    for future in pending:
-        name = futures[future]
-        future.cancel()
+    timed_out_names = [futures[future] for future in pending] + overdue_names
+    for name in timed_out_names:
         if name == "api_credits":
             providers[name] = _api_credits_timeout_payload()
         else:
-            providers[name] = {
+            timeout_msg = f"aggregate probe exceeded {AGGREGATE_DEADLINE_SECONDS:g}s deadline"
+            fallback = _stale_fallback(name, "aggregate_timeout", timeout_msg)
+            providers[name] = fallback if fallback is not None else {
                 "provider": name,
                 "available": False,
                 "observed_at": _utc_now(),
-                "error": f"aggregate probe exceeded {AGGREGATE_DEADLINE_SECONDS:g}s deadline",
+                "error": timeout_msg,
             }
-    # Do not wait for a provider's own bounded network timeout after the
-    # aggregate response is already complete.
-    executor.shutdown(wait=False, cancel_futures=True)
     api_credits = providers.pop("api_credits", None)
     if not isinstance(api_credits, dict) or api_credits.get("contract") != API_CREDIT_CONTRACT:
         api_credits = _api_credits_timeout_payload()
@@ -846,8 +1128,10 @@ def quota_payload(*, allow_app_server: bool = False) -> dict[str, Any]:
         claude_credit = (api_credits.get("providers") or {}).get("claude")
         claude_payload = providers.get("claude")
         if isinstance(claude_credit, dict) and isinstance(claude_payload, dict):
-            claude_payload["api_credit_v1"] = claude_credit
-            claude_payload["api_credit"] = claude_api_credit_legacy(claude_credit)
+            claude_copy = dict(claude_payload)
+            claude_copy["api_credit_v1"] = claude_credit
+            claude_copy["api_credit"] = claude_api_credit_legacy(claude_credit)
+            providers["claude"] = claude_copy
     return {
         "module": "ai-limit-local-api",
         "observed_at": _utc_now(),
@@ -859,6 +1143,13 @@ def quota_payload(*, allow_app_server: bool = False) -> dict[str, Any]:
 class Handler(BaseHTTPRequestHandler):
     server_version = "ai-limit-local-api/0"
 
+    def setup(self) -> None:
+        super().setup()
+        try:
+            self.request.settimeout(HTTP_CLIENT_SOCKET_TIMEOUT_SECONDS)
+        except OSError:
+            pass
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         params = parse_qs(parsed.query)
@@ -867,12 +1158,15 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/page-sync":
             from pathlib import Path
             body = Path(__file__).with_name("page_sync.html").read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+                return
             return
         if parsed.path == "/health":
             self._write_json({"module": "ai-limit-local-api", "status": "ready", "observed_at": _utc_now(),
@@ -913,15 +1207,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def _write_json(self, payload: dict[str, Any], *, status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            return
+
+
+class _BoundedHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 32
 
 
 def run(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
-    server = ThreadingHTTPServer((host, port), Handler)
+    server = _BoundedHTTPServer((host, port), Handler)
     print(f"ai-limit local API listening on http://{host}:{port}", flush=True)
     server.serve_forever()
 

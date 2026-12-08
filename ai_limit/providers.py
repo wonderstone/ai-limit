@@ -2425,14 +2425,28 @@ def _gemini_app_cookie_context(timeout: int):
     return opener, html, final_url
 
 
-def has_gemini_app_cookies() -> bool:
+def gemini_app_cookie_status() -> tuple[bool, str | None, str | None]:
+    """Return ``(has_cookies, error_code, error_message)`` without swallowing permission errors."""
     try:
         import browser_cookie3
 
         jar = browser_cookie3.chrome(domain_name=".google.com")
-        return any(cookie.name in {"SID", "__Secure-1PSID", "__Secure-3PSID"} for cookie in jar)
-    except Exception:
-        return False
+        if any(cookie.name in {"SID", "__Secure-1PSID", "__Secure-3PSID"} for cookie in jar):
+            return True, None, None
+        return False, "gemini_session_missing", "No Google cookies for gemini.google.com in Chrome"
+    except Exception as exc:
+        if _chrome_keychain_locked([exc]):
+            locked = default_keychain_locked()
+            code = "keychain_locked" if locked is True else "browser_key_unavailable"
+            return False, code, f"Cannot read Chrome cookies: {exc}"
+        text = str(exc).lower()
+        if "authorization denied" in text or "operation not permitted" in text or "permission denied" in text:
+            return False, "chrome_cookie_permission_denied", f"Cannot read Chrome cookies: {exc}"
+        return False, "gemini_cookie_unavailable", f"Cannot read Chrome cookies: {exc}"
+
+
+def has_gemini_app_cookies() -> bool:
+    return gemini_app_cookie_status()[0]
 
 
 def _gemini_app_page_param(html: str, key: str) -> str | None:
@@ -2753,13 +2767,14 @@ def _save_gemini_app_usage_cache(data: dict):
 
 
 
-def live_gemini_app_usage(timeout: int = CLAUDE_WEB_TIMEOUT_SEC):
-    cached, age = _load_gemini_app_usage_cache()
-    if cached is not None:
-        return (
-            datetime.datetime.now(datetime.timezone.utc),
-            _guard_gemini_entitlement(_mark_gemini_app_usage_cached(cached, age, stale=False)),
-        )
+def live_gemini_app_usage(timeout: int = CLAUDE_WEB_TIMEOUT_SEC, *, force: bool = False):
+    if not force:
+        cached, age = _load_gemini_app_usage_cache()
+        if cached is not None:
+            return (
+                datetime.datetime.now(datetime.timezone.utc),
+                _guard_gemini_entitlement(_mark_gemini_app_usage_cached(cached, age, stale=False)),
+            )
 
     try:
         return datetime.datetime.now(datetime.timezone.utc), _guard_gemini_entitlement(_live_gemini_app_usage(timeout))
@@ -3073,9 +3088,11 @@ def _copilot_token_from_keychain() -> str | None:
             ["security", "find-generic-password", "-s", COPILOT_KEYCHAIN_SERVICE, "-w"],
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=3,
             check=False,
         )
+    except subprocess.TimeoutExpired:
+        raise
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:
@@ -3104,9 +3121,11 @@ def _copilot_token_from_gh() -> str | None:
             [gh_path, "auth", "token"],
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=3,
             check=False,
         )
+    except subprocess.TimeoutExpired:
+        raise
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:
@@ -3124,12 +3143,28 @@ def load_copilot_github_token() -> tuple[str, str]:
         token = _copilot_token_like(os.environ.get(name))
         if token:
             return token, name
-    token = _copilot_token_from_keychain()
+    timed_out = False
+    try:
+        token = _copilot_token_from_keychain()
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        token = None
     if token:
         return token, "copilot-cli keychain"
-    token = _copilot_token_from_gh()
+    try:
+        token = _copilot_token_from_gh()
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        token = None
     if token:
         return token, "gh auth token"
+    if timed_out:
+        raise CopilotQuotaError(
+            t(
+                "读取 GitHub Copilot 凭据超时，请稍后重试",
+                "GitHub Copilot credential lookup timed out",
+            )
+        )
     raise CopilotAuthError(
         t(
             "未找到 GitHub Copilot 登录态，请先运行 copilot login 或 gh auth login",
@@ -3141,7 +3176,7 @@ def load_copilot_github_token() -> tuple[str, str]:
 def has_copilot_credentials() -> bool:
     try:
         load_copilot_github_token()
-    except CopilotAuthError:
+    except (CopilotAuthError, CopilotQuotaError):
         return False
     return True
 

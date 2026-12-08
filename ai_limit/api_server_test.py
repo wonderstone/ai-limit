@@ -25,6 +25,11 @@ def tearDownModule():
 
 
 class AggregateIsolationTests(unittest.TestCase):
+    def setUp(self):
+        with api_server._PROBE_LOCK:
+            api_server._PROBE_IN_FLIGHT.clear()
+            api_server._LAST_GOOD_PROVIDERS.clear()
+
     def test_api_credit_failure_does_not_change_subscription_availability(self):
         claude = {"provider": "claude", "available": True, "5h_left": 80}
         api_credit = {
@@ -156,6 +161,11 @@ class AggregateIsolationTests(unittest.TestCase):
 
 class CopilotGrokPayloadTests(unittest.TestCase):
     NOW = dt.datetime(2026, 10, 20, 8, 0, tzinfo=dt.timezone.utc)
+
+    def setUp(self):
+        with api_server._PROBE_LOCK:
+            api_server._PROBE_IN_FLIGHT.clear()
+            api_server._LAST_GOOD_PROVIDERS.clear()
 
     def test_copilot_payload_normalizes_monthly_credits(self):
         data = {

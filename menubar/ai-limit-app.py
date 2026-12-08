@@ -944,11 +944,14 @@ def _fetch_google(lang):
             item for item in (primary.get("group_display_name"), primary.get("display_name")) if item
         )
         return {
+            **({"observed_at": _ts.isoformat().replace("+00:00", "Z")} if hasattr(_ts, "isoformat") and summary.get("quota_state") == "live" else {}),
             "daily_left": summary.get("remaining_percent"),
             "daily_reset": summary.get("reset_time"),
             "bucket_count": summary.get("bucket_count", 0),
             "group_count": summary.get("group_count"),
             "primary_model": primary_model,
+            "summary": summary,
+            "primary": primary,
             "buckets": data.get("buckets") or [],
             "quota_groups": data.get("quota_groups") or [],
             "antigravity": data.get("antigravity"),
@@ -968,18 +971,21 @@ def _fetch_google(lang):
         return {"error": f"{type(e).__name__}: {e}"}
 
 
-def _fetch_gemini_app(lang):
+def _fetch_gemini_app(lang, *, force=False):
     import socket, urllib.error
     try:
-        _ts, data = live_gemini_app_usage()
+        _ts, data = live_gemini_app_usage(force=True) if force else live_gemini_app_usage()
         summary = data.get("summary") or {}
+        shareable = hasattr(_ts, "isoformat") and not data.get("cache_stale") and not data.get("unavailable_reason")
         return {
+            **({"observed_at": _ts.isoformat().replace("+00:00", "Z")} if shareable else {}),
             "left": summary.get("remaining_percent"),
             "used": summary.get("used_percent"),
             "reset": summary.get("reset_time"),
             "reset_text": summary.get("reset_text"),
             "bucket_count": summary.get("bucket_count", 0),
             "model_count": summary.get("model_count", 0),
+            "summary": summary,
             "available": data.get("available"),
             "subscription_status": data.get("subscription_status", "unknown"),
             "plan": data.get("plan"),
@@ -1000,13 +1006,13 @@ def _fetch_gemini_app(lang):
         return {"error": f"{type(e).__name__}: {e}"}
 
 
-def _fetch_google_flow(lang):
+def _fetch_google_flow(lang, *, force=False):
     import socket, urllib.error
     try:
-        _ts, data = live_google_flow_credits()
+        _ts, data = live_google_flow_credits(force=True) if force else live_google_flow_credits()
         return {
             **data,
-            "observed_at": _ts.isoformat().replace("+00:00", "Z"),
+            **({"observed_at": _ts.isoformat().replace("+00:00", "Z")} if hasattr(_ts, "isoformat") else {}),
         }
     except (GoogleFlowAuthError, GoogleFlowError) as e:
         return _error_result(e)
@@ -2172,7 +2178,10 @@ class AiLimitApp(rumps.App):
             ("cloudflare", _fetch_cloudflare), ("runninghub", _fetch_runninghub),
         ):
             if name in services:
-                jobs[name] = (lambda fetch=fetch: fetch(lang))
+                if name in ("gemini", "google_flow"):
+                    jobs[name] = (lambda fetch=fetch, f=force_api_refresh: fetch(lang, force=f))
+                else:
+                    jobs[name] = (lambda fetch=fetch: fetch(lang))
         with concurrent.futures.ThreadPoolExecutor(max_workers=_REFRESH_WORKERS) as pool:
             futures = {pool.submit(job): name for name, job in jobs.items()}
             for future in concurrent.futures.as_completed(futures):
