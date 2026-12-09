@@ -10,5 +10,12 @@
 | 6 | 窗口拖到笔记本屏不再跳回真机确认（0.3.56 已修） | 验收 | 已完成 | readonly | Tristan 2026-12-09 真机确认无问题并销项 |
 | 7 | 0.3.75：Mini Grok/Cursor 合并额度菜单栏观测共享回退 | 修复 | 已完成 | ai_limit/api_server.py,ai_limit/providers.py,menubar/ai-limit-app.py | 5b643d5 已部署双机，Mini worker_ledger.py quota xai/cursor 恢复 ok |
 | 8 | 0.3.74：修复 Google 赠金归零解析并补下拉菜单入口 | 修复 | 已完成 | ai_limit/google_billing.py,menubar/ai-limit-app.py | a57de77 已推送 origin/main 并部署双机 |
+| 9 | [P0] 双机 ~6.5 GB 旧构建/旧 venv/旧 worktree 清理 + 一键发版自清脚本 | 卫生 | 未开始 | scripts/release_dual_mac.sh,.gj-code-hygiene-entrypoints.json | 2026-12-09 联合自检 P0-1（双方共识）\| 执行：air-antigravity-ai-limit（含 Mini 1.9G 旧 dist/build、.venv-build.backup-py311-20260919 与 2 旧 worktree）\| 对端复验：mini-claude-ops（复验清理前后 df 与 git worktree list） |
+| 10 | [P0] 统一 Provider 结果契约（error_class / waiting_reset / needs_human / human_action）+ 宽 except 排查 | 架构 | 未开始 | ai_limit/providers.py,ai_limit/api_server.py | 2026-12-09 联合自检 P0-2（Ops #1/#2/#9/#10 主提、双方强共识）\| 执行：air-antigravity-ai-limit \| 对端复验：mini-claude-ops（Mini /v1/quota 与 ops-console 实测）；向后兼容加法字段区分 not_logged_in/permission_denied/auth_expired/waiting_reset/upstream_error/timeout |
+| 11 | [P0] 补齐 AGENTS.md（live_state.py adopt + 运维手册段）并收口 NOW.md 陈旧拍板项 | 文档 | 未开始 | AGENTS.md,state/NOW.md | 2026-12-09 联合自检 P0-3（双方共识）\| 执行：air-antigravity-ai-limit \| 对端复验：mini-claude-ops；含 17655 端口、api/daemon/菜单栏三 LaunchAgent 职责、restart_allowed 与日志路径，并清理 NOW.md 3 条陈旧拍板项 |
+| 12 | [P1] 菜单栏 Cookie Bridge 统一协议 + /health 暴露桥接实活度 + 缓存原子落盘 | 稳定性 | 未开始 | ai_limit/api_server.py,menubar/ai-limit-app.py | 2026-12-09 联合自检 P1-1（双方共识）\| 执行：air-antigravity-ai-limit（_save_cache 原子写、/health 暴露 widget_bridge、google_flow 纳入回退、评估 Mini api_credits 脱敏桥接）；service-registry 补登菜单栏与 daemon 探针由 mini-claude-ops 配合 \| 对端复验：mini-claude-ops（验 green/red 两态） |
+| 13 | [P1] 闭环当前双机 3 项线上登录态异常（Air claude/google 403、Mini google_flow） | 登录态 | 未开始 | readonly | 2026-12-09 联合自检 P1-2（双方共识）\| 执行：air-antigravity-ai-limit \| 对端复验：mini-claude-ops；能自愈的先修，确需 Tristan 重登的落「等主人」写清机器/浏览器 profile/URL，避免运维台重复打扰 |
+| 14 | [P2] 消除 2 处循环导入 + 人工复核清理 repo-audit 疑似死代码 | 卫生 | 未开始 | ai_limit/api_credits.py,ai_limit/google_billing.py,ai_limit/page_readings.py,menubar/ai-limit-app.py | 2026-12-09 联合自检 P2-1（Lead 提）\| 执行：air-antigravity-ai-limit \| 对端复验：mini-claude-ops（Mini 全量单测验绿）；解开 api_credits <-> google_billing/page_readings 循环导入，核实 8 个非 _vendor 疑似旧函数后清理 |
+| 15 | [P2] 高频耦合区渐进拆分（ai-limit-app.py / providers.py）+ /v1/quota 短缓存快返评估 | 架构 | 未开始 | menubar/ai-limit-app.py,ai_limit/providers.py,ai_limit/api_server.py | 2026-12-09 联合自检 P2-2（双方合并折中）\| 执行：air-antigravity-ai-limit \| 对端复验：mini-claude-ops；在 P0-2 契约稳固后渐进抽离 widget 纯展示 helper（不做大爆炸重写），评估 /v1/quota 5-10s 短缓存快返 |
 
-最近更新：2026-12-09 11:59 NZDT
+最近更新：2026-12-09 21:05 NZDT
