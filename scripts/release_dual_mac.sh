@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Build, Apple Team-sign, push, and deploy ai-limit across AirM4 and Mac mini.
+# Automatically cleans temporary py2app build/dist directories and verifies live
+# /health + codesign strict parity on both hosts.
+#
+# Usage:
+#   ./scripts/release_dual_mac.sh [--no-push] [--mini-host mac@mac-mini.local]
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+MINI_HOST="mac@mac-mini.local"
+DO_PUSH=1
+KEEP_ROLLBACK_BUILDS=3
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --no-push) DO_PUSH=0; shift ;;
+    --mini-host) MINI_HOST="$2"; shift 2 ;;
+    *) echo "Usage: $0 [--no-push] [--mini-host user@host]" >&2; exit 2 ;;
+  esac
+done
+
+cd "$REPO_ROOT"
+
+if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+  echo "error: tracked working tree is dirty; commit changes before releasing." >&2
+  exit 1
+fi
+
+AIR_VENV_PY="$REPO_ROOT/.venv/bin/python"
+SIGN_PY="${AI_LIMIT_SIGN_PYTHON:-$AIR_VENV_PY}"
+[[ -x "$AIR_VENV_PY" ]] || { echo "error: missing $AIR_VENV_PY" >&2; exit 1; }
+
+VERSION=$("$AIR_VENV_PY" -c "from ai_limit.version import __version__; print(__version__)")
+BUILD=$("$AIR_VENV_PY" -c "from ai_limit.version import __build_version__; print(__build_version__)")
+HEAD_SHA=$(git rev-parse --short HEAD)
+echo "==> Releasing ai-limit ${VERSION} (${BUILD}) @ ${HEAD_SHA}"
+
+echo "==> 1. Running full unit + API test suites"
+"$AIR_VENV_PY" -m unittest discover -s . -p 'test_*.py'
+"$AIR_VENV_PY" -m unittest ai_limit/api_server_test.py
+
+if [[ "$DO_PUSH" -eq 1 ]]; then
+  echo "==> 2. Pushing main to origin"
+  git push origin main
+fi
+
+echo "==> 3. Building & Team-signing ai-limit.app on AirM4"
+BUILD_LOG="$(mktemp -t ai-limit-py2app.XXXXXX.log)"
+trap 'rm -rf "$REPO_ROOT/menubar/build" "$REPO_ROOT/menubar/dist" "$BUILD_LOG"' EXIT
+
+cd "$REPO_ROOT/menubar"
+rm -rf build dist
+"$AIR_VENV_PY" setup.py py2app >"$BUILD_LOG" 2>&1
+"$SIGN_PY" sign_app.py dist/ai-limit.app
+codesign --verify --deep --strict dist/ai-limit.app
+
+echo "==> 4. Deploying Team-signed app & LaunchAgent on AirM4"
+pkill -f '/Applications/ai-limit.app/Contents/MacOS/ai-limit' || true
+sleep 1
+rm -rf /Applications/ai-limit.app
+ditto dist/ai-limit.app /Applications/ai-limit.app
+codesign --verify --deep --strict /Applications/ai-limit.app
+open -a /Applications/ai-limit.app
+cd "$REPO_ROOT"
+AI_LIMIT_PYTHON="$AIR_VENV_PY" ./install-api-agent.sh
+
+echo "==> 5. Syncing repo & deploying Team-signed app on ${MINI_HOST}"
+if [[ "$DO_PUSH" -eq 1 ]]; then
+  ssh "$MINI_HOST" 'set -euo pipefail
+    cd ~/Desktop/ai-limit
+    git pull --ff-only origin main
+    echo "MINI_HEAD=$(git rev-parse --short HEAD)"
+  '
+fi
+COPYFILE_DISABLE=1 tar -C "$REPO_ROOT/menubar/dist" -czf - ai-limit.app | ssh "$MINI_HOST" 'set -euo pipefail
+  rm -rf /tmp/ai-limit-stage && mkdir -p /tmp/ai-limit-stage
+  tar -C /tmp/ai-limit-stage -xzf -
+  pkill -f "/Applications/ai-limit.app/Contents/MacOS/ai-limit" || true
+  sleep 1
+  rm -rf /Applications/ai-limit.app
+  ditto /tmp/ai-limit-stage/ai-limit.app /Applications/ai-limit.app
+  rm -rf /tmp/ai-limit-stage
+  codesign --verify --deep --strict /Applications/ai-limit.app
+  open -a /Applications/ai-limit.app
+  cd ~/Desktop/ai-limit
+  AI_LIMIT_PYTHON=/Users/mac/Desktop/ai-limit/.venv/bin/python ./install-api-agent.sh
+'
+
+echo "==> 6. Pruning any excess historical menubar/dist-* & build-* (keep ${KEEP_ROLLBACK_BUILDS})"
+prune_old_builds() {
+  local dir="$1"
+  local keep="$2"
+  local idx=0
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    idx=$((idx + 1))
+    if [[ "$idx" -gt "$keep" ]]; then
+      rm -rf "$entry"
+    fi
+  done < <(ls -1dt "$dir"/dist-* 2>/dev/null || true)
+  rm -rf "$dir"/build-* 2>/dev/null || true
+}
+prune_old_builds "$REPO_ROOT/menubar" "$KEEP_ROLLBACK_BUILDS"
+
+echo "==> 7. Verifying live /health parity on AirM4 & ${MINI_HOST}"
+sleep 2
+curl -fsS http://127.0.0.1:17655/health && echo ""
+ssh "$MINI_HOST" 'curl -fsS http://127.0.0.1:17655/health && echo ""'
+echo "RELEASE_DUAL_MAC_OK (${VERSION} / ${BUILD} @ ${HEAD_SHA})"
