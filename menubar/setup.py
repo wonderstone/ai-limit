@@ -36,7 +36,7 @@ OPTIONS = {
         "alibabacloud_bssopenapi20171214",
         "alibabacloud_tea_openapi",
     ],
-    "includes": ["usage", "ai_limit.llm_api", "ai_limit.llm_balance"],
+    "includes": ["usage", "ai_limit.llm_api", "ai_limit.llm_balance", "ai_limit.cookie_export"],
     "plist": {
         "LSUIElement": True,                          # 不在 Dock 显示
         "CFBundleName": "ai-limit",

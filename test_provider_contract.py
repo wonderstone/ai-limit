@@ -185,3 +185,36 @@ class ProviderContractAndBridgeTests(unittest.TestCase):
             ):
                 api_credits.live_api_credit_balances(force=True, timeout=1)
                 self.assertEqual(mock_load.call_count, 1)
+
+    def test_copilot_zero_entitlement_bucket_not_waiting_reset_and_api_credit_permission_no_nag(self):
+        future = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)).isoformat().replace("+00:00", "Z")
+        copilot_free = {
+            "provider": "copilot",
+            "available": True,
+            "remaining_percent": 99,
+            "reset_time": future,
+            "buckets": [
+                {"bucket_id": "chat", "has_quota": True, "entitlement": 200, "remaining_percent": 99, "reset_time": future},
+                {"bucket_id": "premium_interactions", "has_quota": False, "entitlement": 0, "remaining_percent": 0, "reset_time": future},
+            ],
+        }
+        ann_cp = api._annotate_provider_status("copilot", copilot_free)
+        self.assertFalse(ann_cp["waiting_reset"])
+        self.assertEqual(ann_cp["waiting_reset_buckets"], [])
+        self.assertIsNone(ann_cp["error_class"])
+
+        claude_partial = {
+            "provider": "claude",
+            "available": True,
+            "5h_left": 100,
+            "7d_left": 5,
+            "weekly_models": [{"model": "sonnet", "remaining_percent": 0, "reset_time": future}],
+        }
+        ann_cl = api._annotate_provider_status("claude", claude_partial)
+        self.assertTrue(ann_cl["waiting_reset"])
+        self.assertEqual(ann_cl["waiting_reset_buckets"], ["sonnet"])
+
+        credit_perm = api._annotate_api_credit_record("openai", {"status": "error", "error_code": "platform_profile_access_denied"})
+        self.assertEqual(credit_perm["error_class"], "permission_denied")
+        self.assertFalse(credit_perm["needs_human"])
+        self.assertIsNone(credit_perm["human_action"])

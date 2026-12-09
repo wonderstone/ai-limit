@@ -1169,28 +1169,52 @@ def _has_future_reset(value: Any, now: dt.datetime) -> bool:
     return parsed is not None and parsed > now
 
 
-def _provider_is_waiting_reset(name: str, payload: dict[str, Any]) -> bool:
+def _waiting_reset_buckets(name: str, payload: dict[str, Any]) -> list[str]:
     if payload.get("available") is not True:
-        return False
+        return []
     now = dt.datetime.now(dt.timezone.utc)
+    found: list[str] = []
+
+    def _add(label: str) -> None:
+        if label and label not in found:
+            found.append(label)
+
     if _is_zero_percent(payload.get("remaining_percent")) and _has_future_reset(payload.get("reset_time"), now):
-        return True
+        _add(str(payload.get("window") or "primary"))
     if _is_zero_percent(payload.get("5h_left")) and _has_future_reset(payload.get("5h_reset"), now):
-        return True
+        _add("5h")
     if _is_zero_percent(payload.get("7d_left")) and _has_future_reset(payload.get("7d_reset"), now):
-        return True
+        _add("7d")
     for key in ("five_hour", "weekly", "summary", "primary"):
         block = payload.get(key)
         if isinstance(block, dict) and _is_zero_percent(block.get("remaining_percent")) and _has_future_reset(block.get("reset_time"), now):
-            return True
+            _add(key)
     for list_key in ("buckets", "groups", "weekly_models"):
         items = payload.get(list_key)
         if not isinstance(items, list):
             continue
         for item in items:
-            if isinstance(item, dict) and _is_zero_percent(item.get("remaining_percent")) and _has_future_reset(item.get("reset_time"), now):
-                return True
-    return False
+            if not isinstance(item, dict):
+                continue
+            if item.get("has_quota") is False or item.get("unlimited") is True:
+                continue
+            entitlement = item.get("entitlement")
+            if not isinstance(entitlement, bool) and isinstance(entitlement, (int, float)) and entitlement <= 0:
+                continue
+            if _is_zero_percent(item.get("remaining_percent")) and _has_future_reset(item.get("reset_time"), now):
+                label = str(
+                    item.get("bucket_id")
+                    or item.get("model")
+                    or item.get("group_id")
+                    or item.get("display_name")
+                    or list_key
+                )
+                _add(label)
+    return found
+
+
+def _provider_is_waiting_reset(name: str, payload: dict[str, Any]) -> bool:
+    return bool(_waiting_reset_buckets(name, payload))
 
 
 def _classify_error_class(payload: dict[str, Any]) -> str:
@@ -1307,14 +1331,17 @@ def _annotate_provider_status(name: str, payload: dict[str, Any] | None) -> dict
         return payload
     out = dict(payload)
     if out.get("available") is True:
-        waiting = _provider_is_waiting_reset(name, out)
+        buckets = _waiting_reset_buckets(name, out)
+        waiting = bool(buckets)
         out["waiting_reset"] = waiting
+        out["waiting_reset_buckets"] = buckets
         out["error_class"] = "waiting_reset" if waiting else None
         out["needs_human"] = False
         out["human_action"] = None
         return out
     err_class = _classify_error_class(out)
     out["waiting_reset"] = False
+    out["waiting_reset_buckets"] = []
     out["error_class"] = err_class
     needs_human = err_class in {"auth_expired", "not_logged_in", "permission_denied"}
     out["needs_human"] = needs_human
@@ -1340,11 +1367,12 @@ def _annotate_api_credit_record(name: str, record: dict[str, Any]) -> dict[str, 
     err_class = _classify_error_class(out)
     out["waiting_reset"] = False
     out["error_class"] = err_class
-    needs_human = err_class in {"auth_expired", "not_logged_in", "permission_denied"}
+    # Local background LaunchAgent Python intentionally lacks macOS FDA/Keychain
+    # access for api_credits; keep error_class="permission_denied" visible without
+    # flagging needs_human=True so dashboards do not repeatedly nag the user.
+    needs_human = err_class in {"auth_expired", "not_logged_in"}
     out["needs_human"] = needs_human
-    if err_class == "permission_denied":
-        out["human_action"] = _PERMISSION_DENIED_ACTION
-    elif needs_human:
+    if needs_human:
         out["human_action"] = _API_CREDIT_HUMAN_ACTIONS.get(name, f"刷新 {name} API 账单页")
     else:
         out["human_action"] = None
