@@ -74,13 +74,13 @@ if [[ "$DO_PUSH" -eq 1 ]]; then
   '
 fi
 COPYFILE_DISABLE=1 tar -C "$REPO_ROOT/menubar/dist" -czf - ai-limit.app | ssh "$MINI_HOST" 'set -euo pipefail
-  rm -rf /tmp/ai-limit-stage && mkdir -p /tmp/ai-limit-stage
-  tar -C /tmp/ai-limit-stage -xzf -
+  STAGE_DIR="$(mktemp -d /private/tmp/gj-ai-limit-stage.XXXXXX)"
+  trap "rm -rf \"$STAGE_DIR\"" EXIT
+  tar -C "$STAGE_DIR" -xzf -
   pkill -f "/Applications/ai-limit.app/Contents/MacOS/ai-limit" || true
   sleep 1
   rm -rf /Applications/ai-limit.app
-  ditto /tmp/ai-limit-stage/ai-limit.app /Applications/ai-limit.app
-  rm -rf /tmp/ai-limit-stage
+  ditto "$STAGE_DIR/ai-limit.app" /Applications/ai-limit.app
   codesign --verify --deep --strict /Applications/ai-limit.app
   open -a /Applications/ai-limit.app
   cd ~/Desktop/ai-limit
@@ -99,7 +99,11 @@ prune_old_builds() {
       rm -rf "$entry"
     fi
   done < <(ls -1dt "$dir"/dist-* 2>/dev/null || true)
-  rm -rf "$dir"/build-* 2>/dev/null || true
+  for bdir in "$dir"/build-*; do
+    [[ -e "$bdir" ]] || continue
+    [[ "$(basename "$bdir")" == "build-icon" ]] && continue
+    rm -rf "$bdir"
+  done
 }
 prune_old_builds "$REPO_ROOT/menubar" "$KEEP_ROLLBACK_BUILDS"
 

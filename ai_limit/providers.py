@@ -126,6 +126,13 @@ def _chrome_keychain_locked(errors) -> bool:
     return any(CHROME_KEYCHAIN_LOCKED_MARKER in str(err) for err in errors)
 
 
+def _chrome_permission_denied(errors) -> bool:
+    if not errors:
+        return False
+    markers = ("authorization denied", "operation not permitted", "permission denied")
+    return any(any(m in str(err).lower() for m in markers) for err in errors)
+
+
 def _keychain_locked_error(error_cls):
     locked = default_keychain_locked()
     if locked is True:
@@ -890,20 +897,6 @@ def _recv_exact(sock: socket.socket, size: int) -> bytes:
             raise CodexRemoteError("unexpected EOF")
         data += chunk
     return data
-
-
-def _load_chatgpt_cookies():
-    try:
-        import browser_cookie3
-    except ImportError as exc:
-        raise CodexWebError(
-            t(
-                "未安装 browser_cookie3，请先运行: pip install browser-cookie3",
-                "browser_cookie3 not installed, run: pip install browser-cookie3",
-            )
-        ) from exc
-    # Raises when no profile holds a session, so the list is never empty.
-    return _chatgpt_cookie_candidates(browser_cookie3)[0][1]
 
 
 def _chatgpt_session_cookie(name: str) -> bool:
@@ -3672,6 +3665,15 @@ def _load_grok_cookies():
     if _chrome_keychain_locked(errs):
         raise _keychain_locked_error(GrokAuthError)
     detail = f" ({'; '.join(errs)})" if errs else ""
+    if _chrome_permission_denied(errs):
+        err = GrokAuthError(
+            t(
+                f"无权读取 Chrome Cookie 数据库{detail}，请检查菜单栏签名 App 权限",
+                f"Cannot read Chrome cookies{detail} (macOS permission denied)",
+            )
+        )
+        err.error_code = "chrome_cookie_permission_denied"
+        raise err
     raise GrokAuthError(
         t(
             f"未找到 grok.com 登录 cookie{detail}，请先在浏览器登录 grok.com",
@@ -3808,6 +3810,15 @@ def _cloudflare_cookie_sets() -> list[tuple[str, str]]:
     if _chrome_keychain_locked(errs):
         raise _keychain_locked_error(CloudflareAuthError)
     detail = f" ({'; '.join(errs)})" if errs else ""
+    if _chrome_permission_denied(errs):
+        err = CloudflareAuthError(
+            t(
+                f"无权读取 Chrome Cookie 数据库{detail}，请检查菜单栏签名 App 权限",
+                f"Cannot read Chrome cookies{detail} (macOS permission denied)",
+            )
+        )
+        err.error_code = "chrome_cookie_permission_denied"
+        raise err
     raise CloudflareAuthError(
         t(
             f"未找到 Cloudflare 登录 cookie{detail}，请先在 Chrome 登录 dash.cloudflare.com",

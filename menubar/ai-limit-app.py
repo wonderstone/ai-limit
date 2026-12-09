@@ -287,10 +287,6 @@ def _ensure_login_item_on_first_run():
 def _tr(lang, zh, en):
     return en if lang == "en" else zh
 
-def _native_bar(pct, width=4):
-    filled = round(max(0, min(100, pct)) / 100 * width)
-    return "▰" * filled + "▱" * (width - filled)
-
 def _fmt_plan(plan, lang="zh"):
     if not plan or plan == "?":
         return ""
@@ -322,22 +318,6 @@ def _fmt_balance_compact(balance):
     if currency == "CNY":
         return f"¥{amount:.0f}" if amount >= 100 else f"¥{amount:.2f}"
     return f"{currency}{amount:.0f}" if amount >= 100 else f"{currency}{amount:.2f}"
-
-
-def _status_service_label(service):
-    return {
-        "claude": "C",
-        "codex": "X",
-        "deepseek": "D",
-        "venice": "V",
-        "runninghub": "RH",
-        "cloudflare": "CF",
-        "google": "G",
-        "gemini": "M",
-        "google_flow": "FL",
-        "copilot": "CP",
-        "grok": "GK",
-    }.get(service, service[:1].upper())
 
 
 def _balance_amount(balance) -> float:
@@ -580,23 +560,34 @@ def _save_cache(claude, cached):
         else:
             codex = cached
             deepseek = venice = runninghub = cloudflare = google = gemini = google_flow = copilot = grok = None
-        _CACHE_PATH.write_text(
-            json.dumps({
-                "cached_at": datetime.datetime.now().timestamp(),
-                "claude": claude,
-                "codex": codex,
-                "deepseek": deepseek,
-                "venice": venice,
-                "runninghub": runninghub,
-                "cloudflare": cloudflare,
-                "google": google,
-                "gemini": gemini,
-                "google_flow": google_flow,
-                "copilot": copilot,
-                "grok": grok,
-            }, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        import tempfile
+        payload = json.dumps({
+            "cached_at": datetime.datetime.now().timestamp(),
+            "claude": claude,
+            "codex": codex,
+            "deepseek": deepseek,
+            "venice": venice,
+            "runninghub": runninghub,
+            "cloudflare": cloudflare,
+            "google": google,
+            "gemini": gemini,
+            "google_flow": google_flow,
+            "copilot": copilot,
+            "grok": grok,
+        }, ensure_ascii=False)
+        _CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".ai-limit-menubar-cache.", suffix=".tmp", dir=str(_CACHE_PATH.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+            os.replace(tmp_path, _CACHE_PATH)
+        finally:
+            try:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+            except OSError:
+                pass
     except Exception:
         pass
 
@@ -1129,108 +1120,6 @@ def _status_button(app):
     return None
 
 
-def _set_bar_title(app, text):
-    """纯文字标题（用作 SF Symbol 不可用时的兜底）。"""
-    btn = _status_button(app)
-    if btn is not None:
-        btn.setImage_(None)
-        btn.setAttributedTitle_(AppKit.NSAttributedString.alloc().initWithString_(""))
-        btn.setTitle_(text)
-        btn.setImagePosition_(0)  # NSNoImage
-        return
-    app.title = text
-
-
-def _sf_battery_image(pct, point_size=14):
-    """返回对应百分比的 SF Symbol 电池 NSImage（5 档量化）。
-
-    粒度：0(<13) / 25 / 50 / 75 / 100(≥88)。
-    不在这里上色——会作为 template 一起整合进 composite，由 AppKit 在状态
-    栏上下文里和系统 Wi-Fi、电池等一起决定实际颜色（vibrancy/明暗自适应）。
-    """
-    if pct >= 88:
-        name = "battery.100"
-    elif pct >= 63:
-        name = "battery.75"
-    elif pct >= 38:
-        name = "battery.50"
-    elif pct >= 13:
-        name = "battery.25"
-    else:
-        name = "battery.0"
-    img = AppKit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, None)
-    if img is None:
-        return None
-    cfg = AppKit.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
-        point_size, AppKit.NSFontWeightMedium
-    )
-    return img.imageWithSymbolConfiguration_(cfg)
-
-
-def _battery_attachment(pct, font):
-    """SF Symbol 电池包成 NSTextAttachment，可塞进 NSAttributedString 里跟文字一行排。
-
-    image 设 template，菜单栏会把它当系统图标处理（vibrancy + 亮暗自适应），
-    跟 Wi-Fi / 系统电池图标在同一渲染通道。
-    """
-    bat = _sf_battery_image(pct)
-    if bat is None:
-        return None
-    bat.setTemplate_(True)
-    attach = AppKit.NSTextAttachment.alloc().init()
-    attach.setImage_(bat)
-    sz = bat.size()
-    # 垂直微调：让电池中线大致对齐文字中线
-    y_offset = (font.capHeight() - sz.height) / 2
-    attach.setBounds_(AppKit.NSMakeRect(0, y_offset, sz.width, sz.height))
-    return AppKit.NSAttributedString.attributedStringWithAttachment_(attach)
-
-
-def _render_attributed_title(items):
-    """构建状态栏 attributed title：文字交给 NSStatusBarButton 原生渲染（拿到
-    系统 vibrancy 和亮暗自适应），电池作为内联 template image 附件。
-
-    旧方案是把整条画成位图（NSImage.lockFocus + labelColor），但 bitmap 里
-    的文字是一次性栅格化的灰度，拿不到状态栏文字的 vibrancy，视觉上比系统
-    时钟、菜单文字偏暗。
-    """
-    font = AppKit.NSFont.menuBarFontOfSize_(0)
-    text_attrs = {AppKit.NSFontAttributeName: font}
-    mas = AppKit.NSMutableAttributedString.alloc().init()
-
-    def append_text(s):
-        mas.appendAttributedString_(
-            AppKit.NSAttributedString.alloc().initWithString_attributes_(s, text_attrs)
-        )
-
-    for i, (label, value, kind, err) in enumerate(items):
-        prefix = " " if i > 0 else ""
-        if err:
-            append_text(f"{prefix}{label} ⚠️")
-            continue
-        if kind == "percent":
-            append_text(f"{prefix}{label} {value}% ")
-            bat_attach = _battery_attachment(value, font)
-            if bat_attach is not None:
-                mas.appendAttributedString_(bat_attach)
-        else:
-            append_text(f"{prefix}{label} {value}")
-
-    if mas.length() == 0:
-        append_text("ai-limit ⚠️")
-    return mas
-
-
-def _set_bar_with_batteries(app, items):
-    """把 attributed title（文字 + 电池附件）安到状态栏按钮上。"""
-    btn = _status_button(app)
-    if btn is None:
-        raise RuntimeError("no status button")
-    btn.setImage_(None)
-    btn.setTitle_("")
-    btn.setAttributedTitle_(_render_attributed_title(items))
-
-
 def _set_bar_icon(app):
     """系统栏只放一个 template icon；额度细节交给浮窗。"""
     btn = _status_button(app)
@@ -1391,22 +1280,6 @@ def _format_codex_credit_balance(value):
     return f"{number:,.2f}".rstrip("0").rstrip(".")
 
 
-def _claude_api_credit_text(credit):
-    """``$199.99 / $200`` for the Platform API credit, or ``None``."""
-    if not isinstance(credit, dict):
-        return None
-    balance = credit.get("balance")
-    if not isinstance(balance, (int, float)):
-        return None
-    symbol = "$" if (credit.get("currency") or "USD").upper() == "USD" else ""
-    text = f"{symbol}{balance:,.2f}"
-    granted = credit.get("granted")
-    if isinstance(granted, (int, float)) and granted > 0:
-        whole = f"{granted:,.0f}" if float(granted).is_integer() else f"{granted:,.2f}"
-        text += f" / {symbol}{whole}"
-    return text
-
-
 def _api_credit_money(value, currency, lang="en"):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return _tr(lang, "未知", "Unknown")
@@ -1417,21 +1290,6 @@ def _api_credit_money(value, currency, lang="en"):
     if code:
         return f"{amount} {code}"
     return _tr(lang, f"{amount}（币种未知）", f"{amount} (currency unknown)")
-
-
-def _api_credit_timestamp(value, lang="en"):
-    """Show API-credit dates compactly while retaining the year and timezone."""
-    if not value:
-        return _tr(lang, "未知", "Unknown")
-    text = str(value).strip()
-    try:
-        parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return text
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(datetime.timezone.utc)
-        return parsed.strftime("%Y-%m-%d %H:%M UTC")
-    return parsed.strftime("%Y-%m-%d %H:%M")
 
 
 def _api_credit_observation_age(record, now):
@@ -1621,29 +1479,6 @@ def _api_credit_status_text(record, lang="en"):
     if status == "error":
         return _tr(lang, "读取失败", "Read failed")
     return _tr(lang, "未知", "Unknown")
-
-
-def _api_credit_identity(record, lang="en"):
-    account = (record or {}).get("account_identity") or {}
-    organization = (record or {}).get("organization_identity") or {}
-    account_parts = []
-    account_label = account.get("label")
-    profile = account.get("profile")
-    if account_label:
-        account_parts.append(str(account_label))
-    if profile and profile != account_label:
-        account_parts.append(str(profile))
-    organization_name = organization.get("name")
-    organization_id = organization.get("id")
-    organization_label = organization_name or organization_id
-    if organization_name and organization_id:
-        organization_label = f"{organization_name} ({organization_id})"
-    parts = []
-    if account_parts:
-        parts.append(" · ".join(account_parts))
-    if organization_label:
-        parts.append(str(organization_label))
-    return "\n".join(parts) if parts else _tr(lang, "未知", "Unknown")
 
 
 def _codex_credit_summary(data, lang="zh"):

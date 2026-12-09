@@ -10,7 +10,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 from ai_limit import providers
-from ai_limit.api_credits import API_CREDIT_MAX_GRANTS, _CollectorError
+from ai_limit._credit_types import API_CREDIT_MAX_GRANTS, _CollectorError
 
 ORIGIN = "https://me.developers.google.com"
 BENEFITS_URL = ORIGIN + "/benefits"

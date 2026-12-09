@@ -97,14 +97,17 @@ DEFAULT_PORT = 17655
 CODEX_CACHE_TTL_SECONDS = int(os.environ.get("AI_LIMIT_API_CODEX_CACHE_TTL_SECONDS", "300") or "300")
 CODEX_DISK_STALE_SECONDS = int(os.environ.get("AI_LIMIT_API_CODEX_DISK_STALE_SECONDS", "3600") or "3600")
 AGGREGATE_DEADLINE_SECONDS = float(os.environ.get("AI_LIMIT_API_AGGREGATE_DEADLINE_SECONDS", "8") or "8")
+AGGREGATE_SHORT_CACHE_SECONDS = float(os.environ.get("AI_LIMIT_API_AGGREGATE_CACHE_SECONDS", "5") or "5")
 STALE_FALLBACK_MAX_AGE_SECONDS = float(os.environ.get("AI_LIMIT_API_STALE_FALLBACK_MAX_AGE_SECONDS", "900") or "900")
 PROBE_IN_FLIGHT_EVICT_SECONDS = float(os.environ.get("AI_LIMIT_API_PROBE_EVICT_SECONDS", "60") or "60")
 HTTP_CLIENT_SOCKET_TIMEOUT_SECONDS = float(os.environ.get("AI_LIMIT_API_SOCKET_TIMEOUT_SECONDS", "15") or "15")
+_WIDGET_BRIDGE_TTL_SECONDS = float(os.environ.get("AI_LIMIT_API_WIDGET_BRIDGE_TTL_SECONDS", "300") or "300")
 _CODEX_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _CODEX_DISK_CACHE_PATH = pathlib.Path.home() / ".cache" / "ai-limit" / "codex-quota-api-cache.json"
 _PROBE_LOCK = threading.Lock()
 _PROBE_IN_FLIGHT: dict[str, tuple[Any, concurrent.futures.Future, float]] = {}
 _LAST_GOOD_PROVIDERS: dict[str, tuple[float, dict[str, Any]]] = {}
+_AGGREGATE_RESPONSE_CACHE: dict[bool, tuple[float, dict[str, Any]]] = {}
 _TRANSIENT_ERROR_MARKERS = (
     "timed out",
     "timeout",
@@ -564,7 +567,10 @@ def _cloudflare_payload(*, require_session: bool = False) -> dict[str, Any] | No
             "accounts": data.get("accounts") or [],
         }
     except (CloudflareAuthError, CloudflareCreditsError) as exc:
-        return {"provider": "cloudflare", "available": False, "observed_at": _utc_now(), "error": str(exc)}
+        payload: dict[str, Any] = {"provider": "cloudflare", "available": False, "observed_at": _utc_now(), "error": str(exc)}
+        if getattr(exc, "error_code", None):
+            payload["error_code"] = getattr(exc, "error_code")
+        return payload
     except Exception as exc:  # noqa: BLE001
         return {"provider": "cloudflare", "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}
 
@@ -734,6 +740,44 @@ def _gemini_payload() -> dict[str, Any] | None:
         return {"provider": "gemini", "available": False, "observed_at": _utc_now(), "error": str(exc)}
 
 
+def _google_flow_widget_snapshot() -> dict[str, Any] | None:
+    """Return the menu bar widget's Google Flow credits when fresh and error-free."""
+    row = _widget_cache_provider("google_flow")
+    if not isinstance(row, dict):
+        return None
+    if any(row.get(k) for k in ("error", "stale_reason", "unavailable_reason", "keychain_locked", "browser_key_unavailable")):
+        return None
+    now = dt.datetime.now(dt.timezone.utc)
+    observed = _widget_time(row.get("observed_at"))
+    if observed is None or not 0 <= (now - observed).total_seconds() <= _WIDGET_FALLBACK_MAX_AGE_SECONDS:
+        return None
+    if row.get("balance_total") is None:
+        return None
+    return {
+        "provider": "google_flow",
+        "available": True,
+        "observed_at": row["observed_at"],
+        "source": row.get("source") or "flow.google.com RPC nzlxg",
+        "browser_profile": row.get("browser_profile"),
+        "plan": row.get("plan"),
+        "paygate_tier": row.get("paygate_tier"),
+        "credit_mode": row.get("credit_mode"),
+        "balance_total": row.get("balance_total"),
+        "subscription_credits": row.get("subscription_credits"),
+        "top_up_credits": row.get("top_up_credits"),
+        "monthly_allowance": row.get("monthly_allowance"),
+        "daily_remaining": row.get("daily_remaining"),
+        "reset_at": row.get("reset_at"),
+        "reset_time": row.get("reset_time"),
+        "cache": {
+            "status": "widget-hit",
+            "observed_at": row["observed_at"],
+            "age_seconds": round((now - observed).total_seconds(), 3),
+            "ttl_seconds": _WIDGET_FALLBACK_MAX_AGE_SECONDS,
+        },
+    }
+
+
 def _google_flow_payload(*, require_session: bool = False) -> dict[str, Any] | None:
     if not has_google_flow_cookies():
         if require_session:
@@ -764,6 +808,29 @@ def _google_flow_payload(*, require_session: bool = False) -> dict[str, Any] | N
             "reset_time": data.get("reset_time"),
         }
     except (GoogleFlowAuthError, GoogleFlowError) as exc:
+        err_text = str(exc).lower()
+        local_access_err = bool(getattr(exc, "browser_key_unavailable", False)) or any(
+            m in err_text
+            for m in (
+                "authorization denied",
+                "operation not permitted",
+                "permission denied",
+                "keychain",
+                "safe storage",
+                "chrome_cookie_permission_denied",
+            )
+        )
+        if local_access_err:
+            snapshot = _google_flow_widget_snapshot()
+            if snapshot is not None:
+                return snapshot
+            return {
+                "provider": "google_flow",
+                "available": False,
+                "observed_at": _utc_now(),
+                "error_code": getattr(exc, "error_code", None) or "chrome_cookie_permission_denied",
+                **_jsonable_error(exc),
+            }
         return {"provider": "google_flow", "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}
     except Exception as exc:  # noqa: BLE001
         return {"provider": "google_flow", "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}
@@ -906,15 +973,20 @@ def _grok_payload() -> dict[str, Any]:
             "products": data.get("products") or [],
         }
     except (GrokAuthError, GrokUsageError) as exc:
-        if getattr(exc, "error_code", None) in {
+        err_code = getattr(exc, "error_code", None)
+        if err_code in {
             "grok_profile_unavailable",
+            "chrome_cookie_permission_denied",
             "keychain_locked",
             "browser_key_unavailable",
         }:
             snapshot = _grok_widget_snapshot()
             if snapshot is not None:
                 return snapshot
-        return {"provider": "grok", "available": False, "observed_at": _utc_now(), "error": str(exc)}
+        payload: dict[str, Any] = {"provider": "grok", "available": False, "observed_at": _utc_now(), "error": str(exc)}
+        if err_code:
+            payload["error_code"] = err_code
+        return payload
     except Exception as exc:  # noqa: BLE001
         return {"provider": "grok", "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}
 
@@ -1064,6 +1136,290 @@ def _codex_probe_app_server() -> dict[str, Any]:
     return _codex_payload(allow_app_server=True)
 
 
+_PROVIDER_HUMAN_ACTIONS: dict[str, str] = {
+    "claude": "在 Chrome Default 打开 https://claude.ai/settings/usage 重新登录",
+    "codex": "执行 codex login 或在 Chrome 打开 https://chatgpt.com/codex/settings/usage 重新登录",
+    "google_flow": "在 Chrome 打开 https://flow.google.com/ 重新登录 Google Flow",
+    "gemini": "在 Chrome 打开 https://gemini.google.com/usage 重新登录 Gemini App",
+    "google": "确认本机 agy / Antigravity OAuth 登录状态有效",
+    "grok": "在 Chrome 打开 https://grok.com/ 重新登录 Grok",
+    "copilot": "执行 gh auth login 重新登录 GitHub Copilot",
+    "cloudflare": "在 Chrome 打开 https://dash.cloudflare.com/ 重新登录 Cloudflare",
+    "deepseek": "检查本机 DEEPSEEK_API_KEY 配置",
+    "venice": "检查本机 VENICE_API_KEY 配置",
+    "runninghub": "检查本机 RUNNINGHUB_API_KEY 配置",
+}
+_API_CREDIT_HUMAN_ACTIONS: dict[str, str] = {
+    "claude": "在 Chrome 打开 https://console.anthropic.com/settings/billing 刷新 Claude API 账单页",
+    "openai": "在 Chrome 打开 https://platform.openai.com/settings/organization/billing/overview 刷新 OpenAI API 账单页",
+    "google": "在 Chrome 打开 https://me.developers.google.com/benefits 刷新 Google API 赠金页",
+}
+_PERMISSION_DENIED_ACTION = (
+    "确认 /Applications/ai-limit.app 正在运行且拥有 macOS Full Disk Access 与 Chrome Safe Storage 权限"
+    "（勿向通用 Python 授权）"
+)
+
+
+def _is_zero_percent(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value <= 0
+
+
+def _has_future_reset(value: Any, now: dt.datetime) -> bool:
+    parsed = _widget_time(value)
+    return parsed is not None and parsed > now
+
+
+def _provider_is_waiting_reset(name: str, payload: dict[str, Any]) -> bool:
+    if payload.get("available") is not True:
+        return False
+    now = dt.datetime.now(dt.timezone.utc)
+    if _is_zero_percent(payload.get("remaining_percent")) and _has_future_reset(payload.get("reset_time"), now):
+        return True
+    if _is_zero_percent(payload.get("5h_left")) and _has_future_reset(payload.get("5h_reset"), now):
+        return True
+    if _is_zero_percent(payload.get("7d_left")) and _has_future_reset(payload.get("7d_reset"), now):
+        return True
+    for key in ("five_hour", "weekly", "summary", "primary"):
+        block = payload.get(key)
+        if isinstance(block, dict) and _is_zero_percent(block.get("remaining_percent")) and _has_future_reset(block.get("reset_time"), now):
+            return True
+    for list_key in ("buckets", "groups", "weekly_models"):
+        items = payload.get(list_key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if isinstance(item, dict) and _is_zero_percent(item.get("remaining_percent")) and _has_future_reset(item.get("reset_time"), now):
+                return True
+    return False
+
+
+def _classify_error_class(payload: dict[str, Any]) -> str:
+    if payload.get("keychain_locked") or payload.get("browser_key_unavailable"):
+        return "permission_denied"
+    error_code = str(payload.get("error_code") or "").strip().lower()
+    err = str(payload.get("error") or "").strip().lower()
+    if error_code in {
+        "chrome_cookie_permission_denied",
+        "platform_profile_access_denied",
+        "google_credit_cookie_unavailable",
+        "google_platform_profile_unavailable",
+        "keychain_locked",
+        "browser_key_unavailable",
+        "grok_profile_unavailable",
+        "gemini_cookie_unavailable",
+    } or any(
+        m in err or m in error_code
+        for m in (
+            "authorization denied",
+            "operation not permitted",
+            "permission denied",
+            "keychain",
+            "safe storage",
+            "full disk access",
+        )
+    ):
+        return "permission_denied"
+    if (
+        error_code in {"aggregate_timeout", "timeout", "google_credit_timeout", "singleflight_timeout"}
+        or "timeout" in error_code
+        or any(m in err for m in ("timed out", "timeout", "deadline", "超时"))
+    ):
+        return "timeout"
+    if (
+        error_code in {
+            "account_session_invalid",
+            "session_expired",
+            "auth_expired",
+            "token_expired",
+            "platform_auth_expired",
+            "auth_unavailable",
+            "google_platform_auth_unavailable",
+        }
+        or any(tok in error_code for tok in ("auth_expired", "session_expired", "session_invalid"))
+        or any(
+            m in err
+            for m in (
+                "account_session_invalid",
+                "session_invalid",
+                "expired",
+                "401",
+                "403",
+                "unauthorized",
+                "forbidden",
+                "invalid_grant",
+                "token revoked",
+                "access_denied",
+                "失效",
+                "过期",
+            )
+        )
+    ):
+        return "auth_expired"
+    if error_code in {"gemini_session_missing", "not_logged_in", "no_session", "missing_api_key"} or any(
+        m in err
+        for m in (
+            "sign-in required",
+            "sign in required",
+            "please sign in",
+            "please log in",
+            "login required",
+            "not logged in",
+            "no claude browser session",
+            "no google cookies",
+            "no cookies",
+            "cookies not found",
+            "missing api key",
+            "not configured",
+            "登录 cookie",
+            "浏览器登录",
+            "chrome 登录",
+            "未登录",
+            "请先登录",
+        )
+    ):
+        return "not_logged_in"
+    if any(
+        m in err
+        for m in (
+            "http 500",
+            "http 502",
+            "http 503",
+            "http 504",
+            "bad gateway",
+            "service unavailable",
+            "gateway timeout",
+            "rate limit",
+            "429",
+            "connection reset",
+            "broken pipe",
+            "network unreachable",
+            "name or service not known",
+            "nodename nor servname",
+            "upstream",
+        )
+    ):
+        return "upstream_error"
+    return "upstream_error" if "http " in err else "unknown_error"
+
+
+def _annotate_provider_status(name: str, payload: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(payload, dict):
+        return payload
+    out = dict(payload)
+    if out.get("available") is True:
+        waiting = _provider_is_waiting_reset(name, out)
+        out["waiting_reset"] = waiting
+        out["error_class"] = "waiting_reset" if waiting else None
+        out["needs_human"] = False
+        out["human_action"] = None
+        return out
+    err_class = _classify_error_class(out)
+    out["waiting_reset"] = False
+    out["error_class"] = err_class
+    needs_human = err_class in {"auth_expired", "not_logged_in", "permission_denied"}
+    out["needs_human"] = needs_human
+    if err_class == "permission_denied":
+        out["human_action"] = _PERMISSION_DENIED_ACTION
+    elif needs_human:
+        out["human_action"] = _PROVIDER_HUMAN_ACTIONS.get(name, f"检查并重新登录 {name} 账户")
+    else:
+        out["human_action"] = None
+    return out
+
+
+def _annotate_api_credit_record(name: str, record: dict[str, Any]) -> dict[str, Any]:
+    out = dict(record)
+    if out.get("status") == "ok" or (
+        out.get("status") == "stale" and not out.get("error_code") and not out.get("error")
+    ):
+        out["waiting_reset"] = False
+        out["error_class"] = None
+        out["needs_human"] = False
+        out["human_action"] = None
+        return out
+    err_class = _classify_error_class(out)
+    out["waiting_reset"] = False
+    out["error_class"] = err_class
+    needs_human = err_class in {"auth_expired", "not_logged_in", "permission_denied"}
+    out["needs_human"] = needs_human
+    if err_class == "permission_denied":
+        out["human_action"] = _PERMISSION_DENIED_ACTION
+    elif needs_human:
+        out["human_action"] = _API_CREDIT_HUMAN_ACTIONS.get(name, f"刷新 {name} API 账单页")
+    else:
+        out["human_action"] = None
+    return out
+
+
+def _widget_bridge_status() -> dict[str, Any]:
+    """Report liveness and freshness of the Team-signed menubar Cookie Bridge cache."""
+    path = _CLAUDE_WIDGET_CACHE_PATH
+    cache_file = path.name
+    ttl = _WIDGET_BRIDGE_TTL_SECONDS
+
+    def _fail(status: str) -> dict[str, Any]:
+        return {
+            "status": status,
+            "healthy": False,
+            "cache_file": cache_file,
+            "observed_at": None,
+            "age_seconds": None,
+            "ttl_seconds": ttl,
+            "fresh_providers": [],
+        }
+
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            return _fail("missing")
+        if info.st_size > _CLAUDE_WIDGET_MAX_BYTES:
+            return _fail("unreadable")
+        with path.open("rb") as handle:
+            blob = handle.read(_CLAUDE_WIDGET_MAX_BYTES + 1)
+        if len(blob) > _CLAUDE_WIDGET_MAX_BYTES:
+            return _fail("unreadable")
+        raw = json.loads(blob.decode("utf-8"))
+        if not isinstance(raw, dict):
+            return _fail("unreadable")
+    except FileNotFoundError:
+        return _fail("missing")
+    except (OSError, ValueError, UnicodeDecodeError):
+        return _fail("unreadable")
+
+    now = dt.datetime.now(dt.timezone.utc)
+    now_ts = now.timestamp()
+    cached_at = raw.get("cached_at")
+    if isinstance(cached_at, bool) or not isinstance(cached_at, (int, float)) or not math.isfinite(cached_at):
+        cached_ts = info.st_mtime
+    else:
+        cached_ts = float(cached_at)
+    try:
+        observed_at = dt.datetime.fromtimestamp(cached_ts, tz=dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    except (OverflowError, OSError, ValueError):
+        return _fail("unreadable")
+    age_seconds = round(max(0.0, now_ts - cached_ts), 3)
+    fresh_providers: list[str] = []
+    for key, val in raw.items():
+        if not isinstance(val, dict):
+            continue
+        if any(val.get(e) for e in ("error", "stale_reason", "unavailable_reason", "keychain_locked", "browser_key_unavailable")):
+            continue
+        obs = _widget_time(val.get("observed_at"))
+        if obs is not None and -5 <= (now - obs).total_seconds() <= ttl:
+            fresh_providers.append(key)
+    fresh_providers.sort()
+    status = "ok" if -5 <= (now_ts - cached_ts) <= ttl else "stale"
+    return {
+        "status": status,
+        "healthy": status == "ok",
+        "cache_file": cache_file,
+        "observed_at": observed_at,
+        "age_seconds": age_seconds,
+        "ttl_seconds": ttl,
+        "fresh_providers": fresh_providers,
+    }
+
+
 def quota_payload(*, allow_app_server: bool = False) -> dict[str, Any]:
     # Provider probes are independent remote operations. Deduplicate in-flight
     # probes per provider (preventing hung sockets from accumulating threads or
@@ -1124,6 +1480,12 @@ def quota_payload(*, allow_app_server: bool = False) -> dict[str, Any]:
     api_credits = providers.pop("api_credits", None)
     if not isinstance(api_credits, dict) or api_credits.get("contract") != API_CREDIT_CONTRACT:
         api_credits = _api_credits_timeout_payload()
+    if isinstance(api_credits.get("providers"), dict):
+        api_credits = dict(api_credits)
+        api_credits["providers"] = {
+            k: _annotate_api_credit_record(k, v) if isinstance(v, dict) else v
+            for k, v in api_credits["providers"].items()
+        }
     if api_credits.get("contract") == API_CREDIT_CONTRACT:
         claude_credit = (api_credits.get("providers") or {}).get("claude")
         claude_payload = providers.get("claude")
@@ -1132,12 +1494,45 @@ def quota_payload(*, allow_app_server: bool = False) -> dict[str, Any]:
             claude_copy["api_credit_v1"] = claude_credit
             claude_copy["api_credit"] = claude_api_credit_legacy(claude_credit)
             providers["claude"] = claude_copy
+    annotated_providers = {
+        name: _annotate_provider_status(name, data)
+        for name, data in providers.items()
+    }
+    now_iso = _utc_now()
     return {
         "module": "ai-limit-local-api",
-        "observed_at": _utc_now(),
-        "providers": providers,
+        "observed_at": now_iso,
+        "generated_at": now_iso,
+        "cache_age_seconds": 0.0,
+        "widget_bridge": _widget_bridge_status(),
+        "providers": annotated_providers,
         "api_credits": api_credits,
     }
+
+
+def _serve_quota_payload(*, allow_app_server: bool = False, fresh: bool = False) -> dict[str, Any]:
+    cache_key = bool(allow_app_server)
+    ttl = max(0.0, AGGREGATE_SHORT_CACHE_SECONDS)
+    now_mono = time.monotonic()
+    if not fresh and ttl > 0:
+        with _PROBE_LOCK:
+            entry = _AGGREGATE_RESPONSE_CACHE.get(cache_key)
+        if entry is not None:
+            saved_mono, cached_payload = entry
+            age = now_mono - saved_mono
+            if 0 <= age <= ttl:
+                result = copy.deepcopy(cached_payload)
+                result["cache_age_seconds"] = round(age, 3)
+                result["cache_hit"] = True
+                return result
+    payload = quota_payload(allow_app_server=cache_key)
+    payload.setdefault("generated_at", payload.get("observed_at") or _utc_now())
+    payload["cache_age_seconds"] = 0.0
+    payload["cache_hit"] = False
+    if ttl > 0:
+        with _PROBE_LOCK:
+            _AGGREGATE_RESPONSE_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(payload))
+    return payload
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1154,6 +1549,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         params = parse_qs(parsed.query)
         allow_app_server = _as_bool((params.get("allow_app_server") or [None])[0])
+        fresh = _as_bool((params.get("fresh") or [None])[0])
 
         if parsed.path == "/page-sync":
             from pathlib import Path
@@ -1169,35 +1565,41 @@ class Handler(BaseHTTPRequestHandler):
                 return
             return
         if parsed.path == "/health":
-            self._write_json({"module": "ai-limit-local-api", "status": "ready", "observed_at": _utc_now(),
-                              "version": __version__, "build": __build_version__})
+            self._write_json({
+                "module": "ai-limit-local-api",
+                "status": "ready",
+                "observed_at": _utc_now(),
+                "version": __version__,
+                "build": __build_version__,
+                "widget_bridge": _widget_bridge_status(),
+            })
             return
         if parsed.path in {"/quota", "/v1/quota"}:
-            self._write_json(quota_payload(allow_app_server=allow_app_server))
+            self._write_json(_serve_quota_payload(allow_app_server=allow_app_server, fresh=fresh))
             return
         if parsed.path in {"/quota/codex", "/v1/quota/codex"}:
-            self._write_json(_codex_payload(allow_app_server=allow_app_server))
+            self._write_json(_annotate_provider_status("codex", _codex_payload(allow_app_server=allow_app_server)))
             return
         if parsed.path in {"/quota/claude", "/v1/quota/claude"}:
-            self._write_json(_claude_payload())
+            self._write_json(_annotate_provider_status("claude", _claude_payload()))
             return
         if parsed.path in {"/quota/copilot", "/v1/quota/copilot"}:
-            self._write_json(_copilot_payload())
+            self._write_json(_annotate_provider_status("copilot", _copilot_payload()))
             return
         if parsed.path in {"/quota/grok", "/v1/quota/grok"}:
-            self._write_json(_grok_payload())
+            self._write_json(_annotate_provider_status("grok", _grok_payload()))
             return
         if parsed.path in {"/quota/venice", "/v1/quota/venice"}:
-            self._write_json(_venice_payload(require_key=True))
+            self._write_json(_annotate_provider_status("venice", _venice_payload(require_key=True)))
             return
         if parsed.path in {"/quota/runninghub", "/v1/quota/runninghub"}:
-            self._write_json(_runninghub_payload(require_key=True))
+            self._write_json(_annotate_provider_status("runninghub", _runninghub_payload(require_key=True)))
             return
         if parsed.path in {"/quota/cloudflare", "/v1/quota/cloudflare"}:
-            self._write_json(_cloudflare_payload(require_session=True))
+            self._write_json(_annotate_provider_status("cloudflare", _cloudflare_payload(require_session=True)))
             return
         if parsed.path in {"/quota/google-flow", "/v1/quota/google-flow"}:
-            self._write_json(_google_flow_payload(require_session=True))
+            self._write_json(_annotate_provider_status("google_flow", _google_flow_payload(require_session=True)))
             return
         self._write_json({"error": "not_found", "path": parsed.path}, status=404)
 

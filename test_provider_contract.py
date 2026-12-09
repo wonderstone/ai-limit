@@ -1,0 +1,187 @@
+import datetime as dt
+import json
+import pathlib
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from ai_limit import api_server as api
+
+
+class ProviderContractAndBridgeTests(unittest.TestCase):
+    def setUp(self):
+        with api._PROBE_LOCK:
+            api._PROBE_IN_FLIGHT.clear()
+            api._LAST_GOOD_PROVIDERS.clear()
+            api._AGGREGATE_RESPONSE_CACHE.clear()
+
+    def tearDown(self):
+        with api._PROBE_LOCK:
+            api._PROBE_IN_FLIGHT.clear()
+            api._LAST_GOOD_PROVIDERS.clear()
+            api._AGGREGATE_RESPONSE_CACHE.clear()
+
+    def test_waiting_reset_is_not_error_and_needs_human_false(self):
+        future = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)).isoformat().replace("+00:00", "Z")
+        codex_zero = {
+            "provider": "codex",
+            "available": True,
+            "five_hour": {"remaining_percent": 0, "reset_time": future},
+            "weekly": {"remaining_percent": 50, "reset_time": future},
+        }
+        annotated = api._annotate_provider_status("codex", codex_zero)
+        self.assertTrue(annotated["waiting_reset"])
+        self.assertEqual(annotated["error_class"], "waiting_reset")
+        self.assertFalse(annotated["needs_human"])
+        self.assertIsNone(annotated["human_action"])
+
+        grok_ok = {"provider": "grok", "available": True, "remaining_percent": 68, "reset_time": future}
+        ann_ok = api._annotate_provider_status("grok", grok_ok)
+        self.assertFalse(ann_ok["waiting_reset"])
+        self.assertIsNone(ann_ok["error_class"])
+        self.assertFalse(ann_ok["needs_human"])
+
+    def test_error_classes_and_human_actions(self):
+        cases = [
+            ("claude", {"available": False, "error": "HTTP 403 account_session_invalid"}, "auth_expired", True, "claude.ai"),
+            ("google_flow", {"available": False, "error": "GoogleFlowAuthError: Google Flow sign-in required"}, "not_logged_in", True, "flow.google.com"),
+            ("gemini", {"available": False, "error_code": "chrome_cookie_permission_denied", "error": "authorization denied"}, "permission_denied", True, "ai-limit.app"),
+            ("copilot", {"available": False, "error": "GitHub Copilot credential lookup timed out"}, "timeout", False, None),
+            ("venice", {"available": False, "error": "HTTP 502 bad gateway"}, "upstream_error", False, None),
+        ]
+        for name, raw, exp_class, exp_human, action_sub in cases:
+            with self.subTest(name=name):
+                res = api._annotate_provider_status(name, raw)
+                self.assertEqual(res["error_class"], exp_class)
+                self.assertEqual(res["needs_human"], exp_human)
+                if action_sub:
+                    self.assertIn(action_sub, res["human_action"] or "")
+                else:
+                    self.assertIsNone(res["human_action"])
+
+    def test_widget_bridge_status_ok_stale_and_missing(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache_path = pathlib.Path(td) / "cache.json"
+            with patch.object(api, "_CLAUDE_WIDGET_CACHE_PATH", cache_path):
+                missing = api._widget_bridge_status()
+                self.assertEqual(missing["status"], "missing")
+                self.assertFalse(missing["healthy"])
+
+                now = dt.datetime.now(dt.timezone.utc)
+                obs = (now - dt.timedelta(seconds=20)).isoformat().replace("+00:00", "Z")
+                cache_path.write_text(json.dumps({
+                    "cached_at": now.timestamp() - 10,
+                    "claude": {"observed_at": obs, "source": "browser"},
+                    "grok": {"observed_at": obs, "left": 70},
+                    "google_flow": {"error": "Google Flow sign-in required"},
+                }), encoding="utf-8")
+                ok = api._widget_bridge_status()
+                self.assertEqual(ok["status"], "ok")
+                self.assertTrue(ok["healthy"])
+                self.assertEqual(set(ok["fresh_providers"]), {"claude", "grok"})
+
+                cache_path.write_text(json.dumps({
+                    "cached_at": now.timestamp() - 600,
+                    "claude": {"observed_at": obs},
+                }), encoding="utf-8")
+                stale = api._widget_bridge_status()
+                self.assertEqual(stale["status"], "stale")
+                self.assertFalse(stale["healthy"])
+
+    def test_google_flow_widget_fallback_only_on_local_permission_error(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        obs = (now - dt.timedelta(seconds=15)).isoformat().replace("+00:00", "Z")
+        row = {"observed_at": obs, "balance_total": 16106, "source": "flow.google.com RPC nzlxg"}
+
+        with (
+            patch.object(api, "has_google_flow_cookies", return_value=True),
+            patch.object(api, "live_google_flow_credits", side_effect=api.GoogleFlowAuthError("cannot read Chrome cookies: authorization denied")),
+            patch.object(api, "_widget_cache_provider", return_value=row),
+        ):
+            res = api._google_flow_payload()
+            self.assertTrue(res["available"])
+            self.assertEqual(res["balance_total"], 16106)
+            self.assertEqual(res["cache"]["status"], "widget-hit")
+
+        with (
+            patch.object(api, "has_google_flow_cookies", return_value=True),
+            patch.object(api, "live_google_flow_credits", side_effect=api.GoogleFlowAuthError("Google Flow sign-in required")),
+            patch.object(api, "_widget_cache_provider", return_value=row),
+        ):
+            res = api._google_flow_payload()
+            self.assertFalse(res["available"])
+
+    def test_serve_quota_payload_short_cache_and_fresh_bypass(self):
+        calls = 0
+
+        def fake_quota(*, allow_app_server=False):
+            nonlocal calls
+            calls += 1
+            return {"module": "ai-limit-local-api", "observed_at": api._utc_now(), "generated_at": api._utc_now(), "cache_age_seconds": 0.0, "providers": {}}
+
+        with patch.object(api, "quota_payload", side_effect=fake_quota), patch.object(api, "AGGREGATE_SHORT_CACHE_SECONDS", 5.0):
+            r1 = api._serve_quota_payload()
+            r1["providers"]["mutated"] = True
+            r2 = api._serve_quota_payload()
+            r3 = api._serve_quota_payload(fresh=True)
+            r4 = api._serve_quota_payload(allow_app_server=True)
+        self.assertEqual(calls, 3)
+        self.assertEqual(r1["cache_age_seconds"], 0.0)
+        self.assertNotIn("mutated", r2["providers"])
+        self.assertGreaterEqual(r2["cache_age_seconds"], 0.0)
+        self.assertEqual(r3["cache_age_seconds"], 0.0)
+        self.assertEqual(r4["cache_age_seconds"], 0.0)
+
+    def test_real_provider_signout_and_api_credit_error_codes(self):
+        provider_cases = [
+            ("claude", {"available": False, "error": "No Claude browser session found; please sign in at claude.ai"}, "not_logged_in", True),
+            ("claude", {"available": False, "error": "未找到有效的 Claude 浏览器登录，请先打开 claude.ai 登录"}, "not_logged_in", True),
+            ("codex", {"available": False, "error": "cannot read chatgpt.com cookies, please log in"}, "not_logged_in", True),
+            ("grok", {"available": False, "error": "未找到 grok.com 登录 cookie，请先在浏览器登录 grok.com"}, "not_logged_in", True),
+            ("cloudflare", {"available": False, "error": "未找到 Cloudflare 登录 cookie，请先在 Chrome 登录 dash.cloudflare.com"}, "not_logged_in", True),
+            ("google", {"available": False, "error": "OAuth error: access_denied"}, "auth_expired", True),
+        ]
+        for name, raw, exp_class, exp_human in provider_cases:
+            with self.subTest(name=name, err=raw["error"]):
+                res = api._annotate_provider_status(name, raw)
+                self.assertEqual(res["error_class"], exp_class)
+                self.assertEqual(res["needs_human"], exp_human)
+
+        credit_cases = [
+            ("openai", {"status": "error", "error_code": "platform_auth_expired"}, "auth_expired", True),
+            ("claude", {"status": "error", "error_code": "auth_unavailable"}, "auth_expired", True),
+            ("google", {"status": "error", "error_code": "google_platform_auth_unavailable"}, "auth_expired", True),
+            ("google", {"status": "error", "error_code": "google_credit_timeout"}, "timeout", False),
+            ("openai", {"status": "error", "error_code": "singleflight_timeout"}, "timeout", False),
+            ("openai", {"status": "stale", "error_code": None}, None, False),
+        ]
+        for name, raw, exp_class, exp_human in credit_cases:
+            with self.subTest(credit=name, code=raw.get("error_code"), status=raw.get("status")):
+                res = api._annotate_api_credit_record(name, raw)
+                self.assertEqual(res["error_class"], exp_class)
+                self.assertEqual(res["needs_human"], exp_human)
+
+    def test_widget_bridge_no_home_path_leak_and_corrupt_timestamp_safe(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache_path = pathlib.Path(td) / "cache.json"
+            cache_path.write_text(json.dumps({"cached_at": 1e20}), encoding="utf-8")
+            with patch.object(api, "_CLAUDE_WIDGET_CACHE_PATH", cache_path):
+                status = api._widget_bridge_status()
+                self.assertEqual(status["status"], "unreadable")
+                self.assertFalse(status["healthy"])
+                self.assertNotIn("path", status)
+                self.assertEqual(status["cache_file"], "cache.json")
+
+    def test_page_readings_load_monkeypatch_seam_preserved(self):
+        from ai_limit import api_credits, page_readings
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg = pathlib.Path(td) / "api-credit-profiles.json"
+            cfg.write_text(json.dumps({"openai": {"profile": "Default", "organization_id": "org-test"}}), encoding="utf-8")
+            with (
+                patch.object(api_credits, "PROFILE_CONFIG_PATH", cfg),
+                patch.object(page_readings, "load", return_value=None) as mock_load,
+                patch.object(api_credits, "_fetch_bound_provider", return_value={"status": "ok"}),
+            ):
+                api_credits.live_api_credit_balances(force=True, timeout=1)
+                self.assertEqual(mock_load.call_count, 1)

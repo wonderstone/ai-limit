@@ -96,8 +96,13 @@ class AggregateIsolationTests(unittest.TestCase):
             elapsed = time.monotonic() - started
 
         self.assertLess(elapsed, 0.15)
-        self.assertEqual(payload["providers"]["claude"], fast)
+        self.assertTrue(payload["providers"]["claude"]["available"])
+        self.assertEqual(payload["providers"]["claude"]["five_hour"], fast["five_hour"])
+        self.assertIsNone(payload["providers"]["claude"]["error_class"])
+        self.assertFalse(payload["providers"]["claude"]["needs_human"])
         self.assertFalse(payload["providers"]["google"]["available"])
+        self.assertEqual(payload["providers"]["google"]["error_class"], "timeout")
+        self.assertFalse(payload["providers"]["google"]["needs_human"])
         self.assertIn("deadline", payload["providers"]["google"]["error"])
 
     def test_authorized_app_server_refresh_updates_safe_disk_cache(self):

@@ -48,8 +48,8 @@ cat > "$PLIST" <<EOF
   <key>WorkingDirectory</key><string>$REPO</string>
   <key>EnvironmentVariables</key>
   <dict>
-    <!-- launchd's bare PATH hides gh/gemini/copilot, which the Copilot and Google probes shell out to. -->
-    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <!-- launchd's bare PATH hides agy/gh/gemini/copilot, which the Copilot and Google probes shell out to. -->
+    <key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key>

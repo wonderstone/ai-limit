@@ -17,11 +17,14 @@ import math
 import os
 from pathlib import Path
 import re
+import sys
 import threading
 import time
 from typing import Any, Callable
 
 from ai_limit import providers
+from ai_limit._credit_types import API_CREDIT_MAX_GRANTS, _CollectorError
+from ai_limit._page_store import instant as _page_instant, load as _page_load
 
 
 API_CREDIT_CONTRACT = "api-credit/v1"
@@ -29,7 +32,6 @@ API_CREDIT_CACHE_TTL_SECONDS = 300
 API_CREDIT_RETRY_MIN_SECONDS = 60
 API_CREDIT_RETRY_MAX_SECONDS = 900
 API_CREDIT_CACHE_MAX_ENTRIES = 3
-API_CREDIT_MAX_GRANTS = 256
 API_CREDIT_CONFIG_MAX_BYTES = 16 * 1024
 API_CREDIT_FETCH_TIMEOUT_SECONDS = 15
 API_CREDIT_SINGLEFLIGHT_WAITERS_PER_BINDING = 2
@@ -51,13 +53,6 @@ _CACHE_CONDITION = threading.Condition()
 
 class APICreditConfigurationError(Exception):
     pass
-
-
-class _CollectorError(Exception):
-    def __init__(self, error_code: str, *, mismatch: bool = False):
-        super().__init__(error_code)
-        self.error_code = error_code
-        self.mismatch = mismatch
 
 
 @dataclass(frozen=True)
@@ -739,9 +734,10 @@ def live_api_credit_balances(*, force: bool = False, timeout: int = API_CREDIT_F
                     platform_session_allowed=raw.get("reuse_platform_session") is True,
                 )
             if provider == "openai":
-                from ai_limit.page_readings import load
                 try:
-                    saved = load(provider, PROFILE_CONFIG_PATH.parent)
+                    _pr_mod = sys.modules.get("ai_limit.page_readings")
+                    _loader = getattr(_pr_mod, "load", _page_load) if _pr_mod is not None else _page_load
+                    saved = _loader(provider, PROFILE_CONFIG_PATH.parent)
                 except (ValueError, TypeError, OSError, KeyError):
                     return _base_record(provider, binding, checked_at=checked_at, status="error", error_code="page_reading_invalid")
                 if saved is not None:
@@ -749,8 +745,7 @@ def live_api_credit_balances(*, force: bool = False, timeout: int = API_CREDIT_F
                     if identity != [binding.profile, binding.organization_id, binding.organization_name]:
                         return _base_record(provider, binding, checked_at=checked_at, status="error", error_code="account_mismatch")
                     record = _base_record(provider, binding, checked_at=checked_at, status="ok", binding_status="bound")
-                    from ai_limit.page_readings import instant
-                    if time.time() - instant(reading["observed_at"]).timestamp() >= API_CREDIT_CACHE_TTL_SECONDS:
+                    if time.time() - _page_instant(reading["observed_at"]).timestamp() >= API_CREDIT_CACHE_TTL_SECONDS:
                         record["status"] = "stale"
                     record.update(total=reading["total"], currency="USD", observed_at=reading["observed_at"],
                                   next_expiry=reading.get("next_expiry"),
