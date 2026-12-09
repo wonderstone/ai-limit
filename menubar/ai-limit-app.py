@@ -41,6 +41,13 @@ import AppKit
 _REPO = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO))
 
+# `ai-limit export-cookies ...`: one-shot cookie export run by the signed app
+# binary (it holds the Chrome Safe Storage / FDA grants), then exit without
+# starting the menu bar UI or touching the single-instance lock.
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "export-cookies":
+    from ai_limit.cookie_export import main as _export_cookies_main
+    sys.exit(_export_cookies_main(sys.argv[2:]))
+
 from usage import (
     __version__,
     fmt_money,
@@ -120,6 +127,7 @@ _CACHE_PATH   = pathlib.Path.home() / ".ai-limit-menubar-cache.json"
 _CACHE_TTL    = 55
 _ERROR_CACHE_TTL = 5
 _REFRESH_SEC  = 60
+_COOKIE_EXPORT_TICK_SEC = 15 * 60  # schedule check; export itself is opt-in
 # Providers fetched in parallel per refresh; each one updates its card on arrival.
 _REFRESH_WORKERS = 6
 _STARTUP_CACHE_MAX_AGE = 6 * 3600
@@ -1829,6 +1837,28 @@ class AiLimitApp(rumps.App):
     def _auto_refresh(self, _):
         """每 60s 后台拉一次。"""
         self._kick_background_fetch()
+
+    @rumps.timer(_COOKIE_EXPORT_TICK_SEC)
+    def _cookie_export_tick(self, _):
+        """Optional scheduled cookie export; off unless the config enables it.
+
+        Enable with ``"schedule": {"enabled": true, ...}`` in
+        ~/.config/ai-limit/cookie-export.json. Runs in a background thread.
+        """
+        if getattr(self, "_cookie_export_running", False):
+            return
+
+        def run():
+            try:
+                from ai_limit.cookie_export import run_scheduled
+                run_scheduled()
+            except Exception:
+                pass
+            finally:
+                self._cookie_export_running = False
+
+        self._cookie_export_running = True
+        threading.Thread(target=run, daemon=True).start()
 
     @rumps.timer(0.35)
     def _widget_resize_tick(self, _):

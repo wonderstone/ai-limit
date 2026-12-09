@@ -1,6 +1,6 @@
 # 此刻
 
-更新：2026-12-09 21:35 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-09 21:45 NZDT（Jade · mini-claude-ai-limit-cookie-export）
 
 ## 一句话现状
 
@@ -12,6 +12,7 @@ Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.77（381�
 
 ## 进行中
 
+- `export-cookies` Cookie 导出器（InfoWeave yt-dlp 用，Tristan 12-09 批准）/ mini-claude-ai-limit-cookie-export / 代码与测试已在分支 `claude/sad-hopper-c79765`（`ai_limit/cookie_export.py`、`docs/COOKIE_EXPORT.md`）；下一步：主责总控复审合入并在 AirM4 发版，之后 Tristan 写配置并手动导出一次
 - 首轮联合自检跨端复验（#9–#15） / mini-claude-ops / 下一步：在 Mac mini 真机核验 df、/v1/quota 统一契约与 widget_bridge 探针后结项
 
 ## 等你拍板
