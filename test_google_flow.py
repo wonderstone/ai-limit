@@ -202,6 +202,30 @@ class GoogleFlowWidgetTests(unittest.TestCase):
             ],
         )
 
+    def test_api_prefers_widget_bridge_when_preferred_profile_denied_by_tcc(self):
+        canary_data = {
+            **google_flow.parse_flow_credits_rpc([[11694, 2, 3, 3, None, 11694, [1798226963, 0]]]),
+            "browser_profile": "Chrome Canary/Default",
+            "profile_diagnostics": [
+                {"profile": "Chrome/Default", "status": "skipped", "reason": "cookie_access_denied"},
+                {"profile": "Chrome Canary/Default", "status": "ok", "reason": "ok"},
+            ],
+        }
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        widget_row = {
+            **google_flow.parse_flow_credits_rpc([[11694, 2, 3, 3, None, 11694, [1798226963, 0]]]),
+            "browser_profile": "Chrome/Default",
+            "profile_diagnostics": [{"profile": "Chrome/Default", "status": "ok", "reason": "ok"}],
+            "observed_at": now_iso,
+        }
+        with mock.patch.object(api_server, "has_google_flow_cookies", return_value=True), \
+                mock.patch.object(api_server, "live_google_flow_credits", return_value=(NOW, canary_data)), \
+                mock.patch.object(api_server, "_widget_cache_provider", return_value=widget_row):
+            payload = api_server._google_flow_payload()
+        self.assertTrue(payload["available"])
+        self.assertEqual(payload["browser_profile"], "Chrome/Default")
+        self.assertEqual(payload["cache"]["status"], "widget-hit")
+
 
 if __name__ == "__main__":
     unittest.main()

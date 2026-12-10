@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-11 11:42 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-11 11:46 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.81（385）：完成 Google Flow 被动 SSO 放行与 Mini `api_credits` Cookie Bridge 闭环（#19，经 2 轮独立生产复审 PASS，351 tests）——`google_flow` 首次 GET 放行 `accounts.google.com` 被动 SSO（RPC POST 仍严格同源）并输出脱敏 `profile_diagnostics`，让 Mac mini 稳定走日常 `Chrome/Default` 不再依赖闲置 Canary；`api_credits` 接入签名菜单栏 Cookie Bridge（经 `_spendable_view` 动态重算新到期 grant），Mac mini `/v1/quota` 直接读出 OpenAI/Google API 积分与按批到期明细（看板 19/19 全部完成）。
+Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.82（386）：完成 Google Flow 被动 SSO 放行与 Mini `api_credits` Cookie Bridge 闭环（#19，经独立生产复审 PASS，352 tests）——`google_flow` 首次 GET 放行 `accounts.google.com` 被动 SSO（RPC POST 仍严格同源）并输出脱敏 `profile_diagnostics`，且 LaunchAgent 在 `Chrome/Default` 遇 TCC 拒读时优先取签名菜单栏 `Chrome/Default` 桥接读数，彻底告别闲置 Canary；`api_credits` 接入签名菜单栏 Cookie Bridge（经 `_spendable_view` 动态重算新到期 grant），Mac mini `/v1/quota` 3/3 读出 OpenAI/Google/Claude API 积分与按批到期明细（看板 19/19 全部完成）。
 
 ## 当前目标
 

@@ -880,13 +880,23 @@ def _google_flow_payload(*, require_session: bool = False) -> dict[str, Any] | N
         return None
     try:
         observed_at, data = live_google_flow_credits(timeout=5)
+        diag = data.get("profile_diagnostics") if isinstance(data.get("profile_diagnostics"), list) else []
+        denied_profiles = {
+            item.get("profile")
+            for item in diag
+            if isinstance(item, dict) and item.get("status") == "skipped" and item.get("reason") == "cookie_access_denied"
+        }
+        if denied_profiles:
+            snapshot = _google_flow_widget_snapshot()
+            if snapshot is not None and snapshot.get("browser_profile") in denied_profiles:
+                return snapshot
         return {
             "provider": "google_flow",
             "available": True,
             "observed_at": observed_at.isoformat().replace("+00:00", "Z"),
             "source": data.get("source") or "flow.google.com RPC nzlxg",
             "browser_profile": data.get("browser_profile"),
-            "profile_diagnostics": data.get("profile_diagnostics") if isinstance(data.get("profile_diagnostics"), list) else [],
+            "profile_diagnostics": diag,
             "plan": data.get("plan"),
             "paygate_tier": data.get("paygate_tier"),
             "credit_mode": data.get("credit_mode"),

@@ -1,4 +1,4 @@
 """Authoritative ai-limit release identity."""
 
-__version__ = "0.3.81"
-__build_version__ = "385"
+__version__ = "0.3.82"
+__build_version__ = "386"
