@@ -218,3 +218,65 @@ class ProviderContractAndBridgeTests(unittest.TestCase):
         self.assertEqual(credit_perm["error_class"], "permission_denied")
         self.assertFalse(credit_perm["needs_human"])
         self.assertIsNone(credit_perm["human_action"])
+
+    def test_api_credit_widget_fallback_requires_local_permission_error_and_binding_match(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        obs = (now - dt.timedelta(seconds=30)).isoformat().replace("+00:00", "Z")
+        exp = (now + dt.timedelta(days=18)).isoformat().replace("+00:00", "Z")
+        ident = {"profile": "Chrome/Default", "label": "Personal-Main"}
+        org = {"id": "org-1", "name": "Personal-Main"}
+        bridged = {
+            "openai": {
+                "contract": api.API_CREDIT_CONTRACT,
+                "provider": "openai",
+                "status": "ok",
+                "account_identity": ident,
+                "organization_identity": org,
+                "promotional_balance": 183.39,
+                "purchased_balance": 13.92,
+                "total": 197.31,
+                "grants": [{"remaining": 183.39, "granted": 200.0, "expires_at": exp, "expired": False, "spendable": True}],
+                "purchased_grants": [],
+                "observed_at": obs,
+            }
+        }
+        perm_err = {
+            "status": "error",
+            "error_code": "platform_profile_access_denied",
+            "account_identity": ident,
+            "organization_identity": org,
+        }
+        with patch.object(api, "_widget_cache_provider", return_value=bridged):
+            ok = api._api_credit_widget_fallback("openai", perm_err)
+            self.assertIsNotNone(ok)
+            self.assertEqual(ok["status"], "ok")
+            self.assertEqual(ok["bridge_source"], "widget-bridge")
+            self.assertEqual(ok["next_expiring_tranche"]["remaining"], 183.39)
+
+            # Never mask genuine auth expiry or org mismatch
+            auth_err = {**perm_err, "error_code": "platform_auth_expired"}
+            self.assertIsNone(api._api_credit_widget_fallback("openai", auth_err))
+            wrong_org = {**perm_err, "organization_identity": {"id": "org-other", "name": "Other"}}
+            self.assertIsNone(api._api_credit_widget_fallback("openai", wrong_org))
+
+        # Newly-expired grant within the bridge window must be zeroed and deducted from total
+        past_exp = (now - dt.timedelta(seconds=5)).isoformat().replace("+00:00", "Z")
+        bridged_expiring = {
+            "openai": {
+                **bridged["openai"],
+                "promotional_balance": 183.39,
+                "purchased_balance": 13.92,
+                "total": 197.31,
+                "grants": [{"remaining": 183.39, "granted": 200.0, "expires_at": past_exp, "expired": False, "spendable": True}],
+                "purchased_grants": [{"remaining": 13.92, "granted": 20.0, "expires_at": exp, "expired": False, "spendable": True}],
+            }
+        }
+        with patch.object(api, "_widget_cache_provider", return_value=bridged_expiring):
+            recomputed = api._api_credit_widget_fallback("openai", perm_err)
+            self.assertIsNotNone(recomputed)
+            self.assertTrue(recomputed["grants"][0]["expired"])
+            self.assertFalse(recomputed["grants"][0]["spendable"])
+            self.assertEqual(recomputed["grants"][0]["remaining"], 0.0)
+            self.assertEqual(recomputed["promotional_balance"], 0.0)
+            self.assertAlmostEqual(recomputed["total"], 13.92, places=2)
+            self.assertEqual(recomputed["next_expiring_tranche"]["remaining"], 13.92)

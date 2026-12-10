@@ -558,11 +558,23 @@ def _claude_cache_entry(claude, api_credits_v1):
     return {**claude, "api_credit": legacy}
 
 
+def _api_credits_cache_entries(api_credits_v1):
+    """Persist only fresh ``ok`` api-credit/v1 provider snapshots for the local Cookie Bridge."""
+    if not isinstance(api_credits_v1, dict):
+        return None
+    fresh = {}
+    for name, record in api_credits_v1.items():
+        if isinstance(record, dict) and record.get("status") == "ok" and record.get("observed_at"):
+            fresh[name] = record
+    return fresh or None
+
+
 def _save_cache(claude, cached):
     try:
         if isinstance(cached, dict) and (
             "codex" in cached or "deepseek" in cached or "google" in cached or "gemini" in cached or "google_flow" in cached
             or "copilot" in cached or "grok" in cached or "venice" in cached or "cloudflare" in cached or "runninghub" in cached
+            or "api_credits_v1" in cached
         ):
             codex = cached.get("codex")
             deepseek = cached.get("deepseek")
@@ -574,9 +586,10 @@ def _save_cache(claude, cached):
             google_flow = cached.get("google_flow")
             copilot = cached.get("copilot")
             grok = cached.get("grok")
+            api_credits_v1 = cached.get("api_credits_v1")
         else:
             codex = cached
-            deepseek = venice = runninghub = cloudflare = google = gemini = google_flow = copilot = grok = None
+            deepseek = venice = runninghub = cloudflare = google = gemini = google_flow = copilot = grok = api_credits_v1 = None
         import tempfile
         payload = json.dumps({
             "cached_at": datetime.datetime.now().timestamp(),
@@ -591,15 +604,20 @@ def _save_cache(claude, cached):
             "google_flow": google_flow,
             "copilot": copilot,
             "grok": grok,
+            "api_credits_v1": api_credits_v1,
         }, ensure_ascii=False)
         _CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_path = tempfile.mkstemp(prefix=".ai-limit-menubar-cache.", suffix=".tmp", dir=str(_CACHE_PATH.parent))
         try:
+            os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                fd = -1
                 handle.write(payload)
                 handle.flush()
             os.replace(tmp_path, _CACHE_PATH)
         finally:
+            if fd >= 0:
+                os.close(fd)
             try:
                 if os.path.exists(tmp_path):
                     os.unlink(tmp_path)
@@ -2024,6 +2042,7 @@ class AiLimitApp(rumps.App):
                 "google_flow": self._google_flow,
                 "copilot": self._copilot,
                 "grok": self._grok,
+                "api_credits_v1": _api_credits_cache_entries(self._api_credits_v1),
             },
         )
         self._render()

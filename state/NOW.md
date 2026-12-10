@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-10 16:43 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-11 11:42 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.80（384）：完成双机 RunningHub 积分一致性修复与浮窗卡片布局调整（#18，经 2 轮独立生产复审 PASS，348 tests）——RunningHub 缓存批次强制与实时 `remain_points` 对账防续费后旧缓存错位、原子 0600 落盘并接入签名菜单栏 Cookie Bridge 实时批次；浮窗将 Google 卡片固定置顶第一行第一列（左上角），右侧自然上下排开 Claude 与 OpenAI（看板 18/18 全部完成）。
+Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.81（385）：完成 Google Flow 被动 SSO 放行与 Mini `api_credits` Cookie Bridge 闭环（#19，经 2 轮独立生产复审 PASS，351 tests）——`google_flow` 首次 GET 放行 `accounts.google.com` 被动 SSO（RPC POST 仍严格同源）并输出脱敏 `profile_diagnostics`，让 Mac mini 稳定走日常 `Chrome/Default` 不再依赖闲置 Canary；`api_credits` 接入签名菜单栏 Cookie Bridge（经 `_spendable_view` 动态重算新到期 grant），Mac mini `/v1/quota` 直接读出 OpenAI/Google API 积分与按批到期明细（看板 19/19 全部完成）。
 
 ## 当前目标
 

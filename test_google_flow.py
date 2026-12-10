@@ -147,6 +147,61 @@ class GoogleFlowWidgetTests(unittest.TestCase):
                 google_flow.live_google_flow_credits(timeout=5, force=True)
         self.assertEqual(len(calls), 1)
 
+    def test_passive_login_redirect_allows_google_sso_get_only_and_blocks_post_and_other_hosts(self):
+        import urllib.request
+        handler = google_flow._PassiveLoginRedirect()
+        get_req = urllib.request.Request("https://flow.google.com/", method="GET")
+        r1 = handler.redirect_request(
+            get_req, None, 302, "Found", {},
+            "https://accounts.google.com/ServiceLogin?passive=true&continue=https%3A%2F%2Fflow.google.com%2F",
+        )
+        self.assertIn("accounts.google.com/ServiceLogin", r1.full_url)
+        r2 = handler.redirect_request(
+            get_req, None, 302, "Found", {},
+            "https://flow.google.com/accounts/SetOSID?osidt=abc",
+        )
+        self.assertIn("flow.google.com/accounts/SetOSID", r2.full_url)
+
+        post_req = urllib.request.Request("https://flow.google.com/rpc", data=b"x=1", method="POST")
+        with self.assertRaises(google_flow.GoogleFlowAuthError):
+            handler.redirect_request(post_req, None, 302, "Found", {}, "https://accounts.google.com/ServiceLogin")
+        for blocked in (
+            "https://accounts.google.com/v3/signin/identifier",
+            "https://accounts.google.com/ServiceLogin/../v3/signin/identifier",
+            "https://accounts.google.com/ServiceLogin/%2e%2e/Logout",
+            "https://evil.example/ServiceLogin",
+            "http://accounts.google.com/ServiceLogin",
+        ):
+            with self.subTest(blocked=blocked):
+                with self.assertRaises(google_flow.GoogleFlowAuthError):
+                    handler.redirect_request(get_req, None, 302, "Found", {}, blocked)
+
+    def test_profile_diagnostics_recorded_on_fallback_and_failure(self):
+        google_flow.clear_google_flow_cache()
+        sample = google_flow.parse_flow_credits_rpc([[11694, 2, 3, 3, None, 11694, [1798226963, 0]]])
+        calls = {"n": 0}
+
+        def fake_fetch(_jar, _deadline):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise google_flow.GoogleFlowAuthError("Google Flow sign-in required")
+            return dict(sample)
+
+        with mock.patch.object(
+            google_flow, "_candidate_cookie_files",
+            return_value=[("Chrome/Default", "/a"), ("Chrome Canary/Default", "/b")],
+        ), mock.patch("browser_cookie3.chrome", return_value=[]), \
+                mock.patch.object(google_flow, "_fetch_with_jar", side_effect=fake_fetch):
+            _ts, data = google_flow.live_google_flow_credits(timeout=5, force=True)
+        self.assertEqual(data["browser_profile"], "Chrome Canary/Default")
+        self.assertEqual(
+            data["profile_diagnostics"],
+            [
+                {"profile": "Chrome/Default", "status": "skipped", "reason": "sign_in_required"},
+                {"profile": "Chrome Canary/Default", "status": "ok", "reason": "ok"},
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

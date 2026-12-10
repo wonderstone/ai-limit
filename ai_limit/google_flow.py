@@ -56,10 +56,56 @@ class GoogleFlowAuthError(GoogleFlowError):
     """Raised when Google Flow browser sign-in or cookie access is unavailable."""
 
 
+_PASSIVE_LOGIN_PATHS = (
+    "/ServiceLogin",
+    "/CheckCookie",
+    "/PassiveLoginProber",
+    "/SetOSID",
+)
+
+
 class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
+    max_redirections = 5
+    max_repeats = 2
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         parsed = urllib.parse.urlparse(newurl)
         if parsed.scheme == "https" and parsed.netloc == "flow.google.com":
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+        raise GoogleFlowAuthError("Google Flow sign-in required")
+
+
+def _is_safe_passive_login_path(path: str) -> bool:
+    if not path or "\\" in path:
+        return False
+    lowered = path.lower()
+    if any(tok in lowered for tok in ("%2e", "%2f", "%5c")):
+        return False
+    segments = path.split("/")
+    if any(seg in (".", "..") for seg in segments):
+        return False
+    return any(path == prefix or path.startswith(prefix + "/") for prefix in _PASSIVE_LOGIN_PATHS)
+
+
+class _PassiveLoginRedirect(urllib.request.HTTPRedirectHandler):
+    """Allow passive Google Accounts SSO redirects on initial GET only."""
+
+    max_redirections = 8
+    max_repeats = 2
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urllib.parse.urlparse(newurl)
+        if parsed.scheme == "https" and parsed.netloc == "flow.google.com":
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+        method = req.get_method().upper() if req is not None else "GET"
+        has_body = getattr(req, "data", None) is not None if req is not None else False
+        if (
+            parsed.scheme == "https"
+            and parsed.netloc == "accounts.google.com"
+            and method in ("GET", "HEAD")
+            and not has_body
+            and _is_safe_passive_login_path(parsed.path)
+        ):
             return super().redirect_request(req, fp, code, msg, headers, newurl)
         raise GoogleFlowAuthError("Google Flow sign-in required")
 
@@ -171,18 +217,31 @@ def parse_flow_credits_rpc(parsed: Any) -> dict[str, Any]:
 
 
 def _fetch_with_jar(jar: Any, deadline: float) -> dict[str, Any]:
-    opener = urllib.request.build_opener(_SameOriginRedirect(), urllib.request.HTTPCookieProcessor(jar))
+    cookie_proc = urllib.request.HTTPCookieProcessor(jar)
+    # Initial GET allows passive SSO via accounts.google.com to mint a
+    # memory-only flow.google.com OSID from active .google.com cookies.
+    page_opener = urllib.request.build_opener(_PassiveLoginRedirect(), cookie_proc)
+    # RPC POST stays strictly same-origin flow.google.com so POST bodies and
+    # CSRF tokens can never be redirected off-origin.
+    rpc_opener = urllib.request.build_opener(_SameOriginRedirect(), cookie_proc)
     headers = {
         "User-Agent": "Mozilla/5.0",
         "Accept-Language": "en-US,en;q=0.9",
     }
 
-    def read(request: urllib.request.Request) -> str:
+    def read(opener: urllib.request.OpenerDirector, request: urllib.request.Request, *, require_flow_url: bool = False) -> str:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise GoogleFlowError("Google Flow request timed out")
         try:
             with opener.open(request, timeout=remaining) as response:
+                final_url = getattr(response, "url", None) or (
+                    response.geturl() if hasattr(response, "geturl") else ""
+                )
+                if require_flow_url:
+                    final_parsed = urllib.parse.urlparse(str(final_url))
+                    if final_parsed.scheme != "https" or final_parsed.netloc != "flow.google.com":
+                        raise GoogleFlowAuthError("Google Flow sign-in required")
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
         except GoogleFlowError:
             raise
@@ -200,7 +259,7 @@ def _fetch_with_jar(jar: Any, deadline: float) -> dict[str, Any]:
             raise GoogleFlowError("Google Flow response exceeded size limit")
         return raw.decode("utf-8", errors="replace")
 
-    html = read(urllib.request.Request(FLOW_URL, headers=headers))
+    html = read(page_opener, urllib.request.Request(FLOW_URL, headers=headers), require_flow_url=True)
     bl = providers._gemini_app_page_param(html, "cfb2h")
     sid = providers._gemini_app_page_param(html, "FdrFJe")
     at = providers._gemini_app_page_param(html, "SNlM0e")
@@ -229,8 +288,25 @@ def _fetch_with_jar(jar: Any, deadline: float) -> dict[str, Any]:
             "X-Same-Domain": "1",
         },
     )
-    parsed = providers._parse_batchexecute_payload(read(req))
+    parsed = providers._parse_batchexecute_payload(read(rpc_opener, req, require_flow_url=True))
     return parse_flow_credits_rpc(parsed)
+
+
+def _cookie_error_reason(exc: Exception) -> str:
+    if providers._chrome_keychain_locked([exc]):
+        return "cookie_access_denied"
+    text = str(exc).lower()
+    if any(m in text for m in ("authorization denied", "operation not permitted", "permission denied", "keychain")):
+        return "cookie_access_denied"
+    return "cookie_read_failed"
+
+
+def _flow_error_reason(exc: GoogleFlowError) -> str:
+    if isinstance(exc, GoogleFlowAuthError):
+        return "sign_in_required"
+    if "timed out" in str(exc).lower():
+        return "timeout"
+    return "upstream_error"
 
 
 def live_google_flow_credits(timeout: int = DEFAULT_TIMEOUT_SEC, *, force: bool = False) -> tuple[datetime, dict[str, Any]]:
@@ -255,28 +331,35 @@ def live_google_flow_credits(timeout: int = DEFAULT_TIMEOUT_SEC, *, force: bool 
 
     deadline = time.monotonic() + max(0.1, float(timeout))
     cookie_errors: list[Exception] = []
+    profile_diagnostics: list[dict[str, str]] = []
     last_error: Exception | None = None
     for label, cookie_path in candidates:
         if deadline - time.monotonic() <= 0:
+            profile_diagnostics.append({"profile": label, "status": "skipped", "reason": "timeout"})
             last_error = GoogleFlowError("Google Flow request timed out")
             break
         try:
             jar = browser_cookie3.chrome(cookie_file=str(cookie_path), domain_name=".google.com")
         except Exception as exc:  # noqa: BLE001
             cookie_errors.append(exc)
+            profile_diagnostics.append({"profile": label, "status": "skipped", "reason": _cookie_error_reason(exc)})
             last_error = exc
             continue
         try:
             data = _fetch_with_jar(jar, deadline)
+            profile_diagnostics.append({"profile": label, "status": "ok", "reason": "ok"})
             data["browser_profile"] = label
+            data["profile_diagnostics"] = list(profile_diagnostics)
             observed_at = datetime.now(timezone.utc)
             with _CACHE_LOCK:
                 _CACHE_ENTRY = (time.monotonic(), observed_at, dict(data))
             return observed_at, data
         except GoogleFlowAuthError as exc:
+            profile_diagnostics.append({"profile": label, "status": "skipped", "reason": _flow_error_reason(exc)})
             last_error = exc
             continue
         except GoogleFlowError as exc:
+            profile_diagnostics.append({"profile": label, "status": "skipped", "reason": _flow_error_reason(exc)})
             last_error = exc
             break
 
@@ -284,9 +367,15 @@ def live_google_flow_credits(timeout: int = DEFAULT_TIMEOUT_SEC, *, force: bool 
         err = GoogleFlowAuthError("cannot read Chrome cookies: authorization denied")
         err.browser_key_unavailable = True
         err.error_code = "browser_key_unavailable"
+        err.profile_diagnostics = list(profile_diagnostics)
         raise err
     if isinstance(last_error, GoogleFlowError):
+        last_error.profile_diagnostics = list(profile_diagnostics)
         raise last_error
     if last_error is not None:
-        raise GoogleFlowAuthError(f"cannot read Chrome cookies: {last_error}") from None
-    raise GoogleFlowAuthError("Google Flow sign-in required")
+        err = GoogleFlowAuthError(f"cannot read Chrome cookies: {last_error}")
+        err.profile_diagnostics = list(profile_diagnostics)
+        raise err from None
+    err = GoogleFlowAuthError("Google Flow sign-in required")
+    err.profile_diagnostics = list(profile_diagnostics)
+    raise err

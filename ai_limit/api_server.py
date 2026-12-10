@@ -75,6 +75,7 @@ from ai_limit.claude_limits import claude_weekly_model_limits, claude_cloud_sess
 from ai_limit.api_credits import (  # noqa: E402
     API_CREDIT_BILLING_URLS,
     API_CREDIT_CONTRACT,
+    _spendable_view,
     claude_api_credit_legacy,
     live_api_credit_balances,
     summarize_next_expiring_tranche,
@@ -159,6 +160,15 @@ _CLAUDE_WIDGET_MAX_BYTES = 1024 * 1024
 _CLAUDE_WIDGET_MAX_AGE_SECONDS = 900
 _GROK_WIDGET_MAX_AGE_SECONDS = 300
 _WIDGET_FALLBACK_MAX_AGE_SECONDS = 300
+_API_CREDIT_WIDGET_MAX_AGE_SECONDS = 600
+_API_CREDIT_LOCAL_ACCESS_ERROR_CODES = {
+    "platform_profile_access_denied",
+    "google_credit_cookie_unavailable",
+    "google_platform_profile_unavailable",
+    "chrome_cookie_permission_denied",
+    "keychain_locked",
+    "browser_key_unavailable",
+}
 
 
 def _as_bool(value: str | None) -> bool:
@@ -825,12 +835,19 @@ def _google_flow_widget_snapshot() -> dict[str, Any] | None:
         return None
     if row.get("balance_total") is None:
         return None
+    raw_diag = row.get("profile_diagnostics")
+    safe_diag = [
+        {k: str(item.get(k) or "") for k in ("profile", "status", "reason")}
+        for item in (raw_diag or [])[:16]
+        if isinstance(item, dict)
+    ] if isinstance(raw_diag, list) else []
     return {
         "provider": "google_flow",
         "available": True,
         "observed_at": row["observed_at"],
         "source": row.get("source") or "flow.google.com RPC nzlxg",
         "browser_profile": row.get("browser_profile"),
+        "profile_diagnostics": safe_diag,
         "plan": row.get("plan"),
         "paygate_tier": row.get("paygate_tier"),
         "credit_mode": row.get("credit_mode"),
@@ -869,6 +886,7 @@ def _google_flow_payload(*, require_session: bool = False) -> dict[str, Any] | N
             "observed_at": observed_at.isoformat().replace("+00:00", "Z"),
             "source": data.get("source") or "flow.google.com RPC nzlxg",
             "browser_profile": data.get("browser_profile"),
+            "profile_diagnostics": data.get("profile_diagnostics") if isinstance(data.get("profile_diagnostics"), list) else [],
             "plan": data.get("plan"),
             "paygate_tier": data.get("paygate_tier"),
             "credit_mode": data.get("credit_mode"),
@@ -882,6 +900,8 @@ def _google_flow_payload(*, require_session: bool = False) -> dict[str, Any] | N
             "next_expiring_tranche": _google_flow_next_expiring_tranche(data),
         }
     except (GoogleFlowAuthError, GoogleFlowError) as exc:
+        diag = getattr(exc, "profile_diagnostics", None)
+        diag_field = {"profile_diagnostics": diag} if isinstance(diag, list) else {}
         err_text = str(exc).lower()
         local_access_err = bool(getattr(exc, "browser_key_unavailable", False)) or any(
             m in err_text
@@ -903,9 +923,10 @@ def _google_flow_payload(*, require_session: bool = False) -> dict[str, Any] | N
                 "available": False,
                 "observed_at": _utc_now(),
                 "error_code": getattr(exc, "error_code", None) or "chrome_cookie_permission_denied",
+                **diag_field,
                 **_jsonable_error(exc),
             }
-        return {"provider": "google_flow", "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}
+        return {"provider": "google_flow", "available": False, "observed_at": _utc_now(), **diag_field, **_jsonable_error(exc)}
     except Exception as exc:  # noqa: BLE001
         return {"provider": "google_flow", "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}
 
@@ -1065,10 +1086,67 @@ def _grok_payload() -> dict[str, Any]:
         return {"provider": "grok", "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}
 
 
+def _api_credit_widget_fallback(provider: str, record: dict[str, Any]) -> dict[str, Any] | None:
+    """Return signed menubar Cookie Bridge api-credit/v1 snapshot ONLY on local Chrome/Keychain permission denial."""
+    if not isinstance(record, dict) or record.get("status") != "error":
+        return None
+    if record.get("error_code") not in _API_CREDIT_LOCAL_ACCESS_ERROR_CODES:
+        return None
+    bridged_map = _widget_cache_provider("api_credits_v1")
+    if not isinstance(bridged_map, dict):
+        return None
+    row = bridged_map.get(provider)
+    if (
+        not isinstance(row, dict)
+        or row.get("contract") != API_CREDIT_CONTRACT
+        or row.get("provider") != provider
+        or row.get("status") != "ok"
+    ):
+        return None
+    rec_acct = record.get("account_identity")
+    rec_org = record.get("organization_identity")
+    row_acct = row.get("account_identity")
+    row_org = row.get("organization_identity")
+    if (
+        not isinstance(rec_acct, dict)
+        or not isinstance(rec_org, dict)
+        or not isinstance(row_acct, dict)
+        or not isinstance(row_org, dict)
+        or not rec_acct.get("profile")
+        or not rec_org.get("id")
+        or row_acct != rec_acct
+        or row_org != rec_org
+    ):
+        return None
+    for grants_key in ("grants", "purchased_grants"):
+        bucket = row.get(grants_key)
+        if bucket is not None and (not isinstance(bucket, list) or not all(isinstance(g, dict) for g in bucket)):
+            return None
+    now = dt.datetime.now(dt.timezone.utc)
+    observed = _widget_time(row.get("observed_at"))
+    if observed is None or not -5 <= (now - observed).total_seconds() <= _API_CREDIT_WIDGET_MAX_AGE_SECONDS:
+        return None
+    result = _spendable_view(
+        row,
+        now_epoch=now.timestamp(),
+        status="ok",
+        checked_at=str(record.get("checked_at") or _utc_now()),
+        error_code=None,
+    )
+    result["cache_hit"] = True
+    result["bridge_source"] = "widget-bridge"
+    return result
+
+
 def _api_credits_payload() -> dict[str, Any]:
+    raw_providers = live_api_credit_balances(timeout=7)
+    resolved: dict[str, Any] = {}
+    for name, rec in (raw_providers or {}).items():
+        fallback = _api_credit_widget_fallback(name, rec) if isinstance(rec, dict) else None
+        resolved[name] = fallback if fallback is not None else rec
     return {
         "contract": API_CREDIT_CONTRACT,
-        "providers": live_api_credit_balances(timeout=7),
+        "providers": resolved,
     }
 
 
