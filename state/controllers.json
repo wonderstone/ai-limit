@@ -22,6 +22,28 @@
       "note": "[备援/fallback] Mac mini Codex 备援总控（2026-11-30 起主责转 air-antigravity-ai-limit）；协助本地验收",
       "project": "ai-limit",
       "last_seen": "2026-11-28T07:24:10.222967+13:00"
+    },
+    {
+      "id": "air-copilot-ai-limit",
+      "joined_at": "2026-12-10T18:41:08.822210+13:00",
+      "owns": [],
+      "host": "air",
+      "app": "copilot",
+      "session": "ai-limit 总控",
+      "note": "[辅助/api-channel] AirM4 Copilot 辅助执行通道（Claude Opus 5.5 · Anthropic，不参与每周联合自检圆桌，供跨总控 --to 派活）",
+      "project": "ai-limit",
+      "last_seen": "2026-12-10T18:41:08.822210+13:00"
+    },
+    {
+      "id": "air-cursor-ai-limit",
+      "joined_at": "2026-12-10T18:41:09.044900+13:00",
+      "owns": [],
+      "host": "air",
+      "app": "cursor",
+      "session": "ai-limit 总控",
+      "note": "[辅助/api-channel] AirM4 Grok Build / Cursor 辅助执行通道（Claude Opus 5.5 Medium，不参与每周联合自检圆桌，供跨总控 --to 派活）",
+      "project": "ai-limit",
+      "last_seen": "2026-12-10T18:41:09.044900+13:00"
     }
   ]
 }
