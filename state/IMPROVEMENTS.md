@@ -19,5 +19,6 @@
 | 15 | [P2] 高频耦合区渐进拆分（ai-limit-app.py / providers.py）+ /v1/quota 短缓存快返评估 | 架构 | 已完成 | menubar/ai-limit-app.py,ai_limit/providers.py,ai_limit/api_server.py | 0.3.77 已上线 5s 短缓存快返（?fresh=1 穿透），Ops 实测 Mini 冷 1.72s -> 命中 0.01s -> 穿透 1.83s，复验 PASS 已结案 |
 | 16 | [P1] 纳入并安全加固 InfoWeave 本地 cookie 导出工具（PR #2 -> 0.3.78） | 安全 | 已完成 | ai_limit/cookie_export.py,menubar/ai-limit-app.py,menubar/setup.py,docs/COOKIE_EXPORT.md,test_cookie_export.py | 独立安全复审拦截 5 项高危阻塞（移除 --config 绕过、dir_fd/O_NOFOLLOW 防符号链接与 TOCTOU、空值认证 cookie 拒写、AppKit 前置纯 CLI 分流防 py2app 弹窗、档案白名单防穿越），一轮加固后第 2 轮安全复审 PASS（339 tests），随 0.3.78 (382) 双机发版 |
 | 17 | [P1] 多批次重叠到期 API/点数额度双边联动升级（next_expiring_tranche + 拆分展示 + 48h黄/24h红临期提示） | 体验 | 已完成 | ai_limit/api_credits.py,ai_limit/api_server.py,menubar/ai-limit-app.py,test_tranche_expiry.py | 0.3.79 (383) 已落地并经 2 轮独立生产复审 PASS（344 tests）：claude.api_credit / api_credits / runninghub / google_flow 统一向后兼容输出 next_expiring_tranche（remaining/granted/expires_at/hours_to_expire/overlap_count/urgency），浮窗 overlap_count>1 或临期部分到期时拆分为「即将到期批次」与「含 N 批重叠总余额」，48h 黄灯 / 24h 红灯高亮并同步接入「需要注意」 |
+| 18 | [P1] 双机 RunningHub 积分一致性修复 + 浮窗 Google 卡片固定左上角布局 | 体验 | 已完成 | ai_limit/providers.py,ai_limit/api_server.py,menubar/ai-limit-app.py,test_runninghub_status.py,test_provider_panels.py | 0.3.80 (384) 已落地并经 2 轮独立生产复审 PASS（348 tests）：① RunningHub 磁盘缓存总和与实时 remain_points 偏差 >5% 时拒用旧批次（stale_mismatch）、原子 0600 落盘并接入签名菜单栏 Cookie Bridge 实时批次；② 浮窗固定 Google 卡片置顶第一行第一列（左上角），右侧上下自然排开 Claude 与 OpenAI |
 
-最近更新：2026-12-10 15:43 NZDT
+最近更新：2026-12-10 16:43 NZDT

@@ -4093,8 +4093,37 @@ def live_runninghub_status(timeout: int = CLAUDE_WEB_TIMEOUT_SEC, *, with_expiry
         except Exception:
             expiry = None
         if expiry:
-            normalized.update(expiry)
+            if (
+                expiry.get("points_expiry_source") == "cached"
+                and not _runninghub_batches_match_total(
+                    expiry.get("point_batches"),
+                    normalized.get("remain_points"),
+                )
+            ):
+                normalized["points_expiry_source"] = "stale_mismatch"
+            else:
+                normalized.update(expiry)
     return datetime.datetime.now(datetime.timezone.utc), normalized
+
+
+def _runninghub_batches_match_total(batches, live_points) -> bool:
+    """Return True if point batches are well-formed and reconcile with live remain_points."""
+    if not isinstance(batches, list) or not batches:
+        return False
+    batch_sum = 0.0
+    for item in batches:
+        if not isinstance(item, dict):
+            return False
+        rem = item.get("remaining")
+        if isinstance(rem, bool) or not isinstance(rem, (int, float)) or not math.isfinite(float(rem)) or float(rem) < 0:
+            return False
+        batch_sum += float(rem)
+    if live_points is None:
+        return True
+    if isinstance(live_points, bool) or not isinstance(live_points, (int, float)) or not math.isfinite(float(live_points)):
+        return False
+    tolerance = max(10.0, abs(float(live_points)) * 0.05)
+    return abs(batch_sum - float(live_points)) <= tolerance
 
 
 # RunningHub point batches carry their own expiry (points are spent in expiry
@@ -4230,10 +4259,24 @@ def runninghub_points_expiry(base_url: str | None = None, timeout: int = CLAUDE_
             continue
         observed_at = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
         try:
+            import tempfile
             RUNNINGHUB_POINTS_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-            RUNNINGHUB_POINTS_CACHE_PATH.write_text(
-                json.dumps({"observed_at": observed_at, "batches": batches}), encoding="utf-8"
+            fd, tmp = tempfile.mkstemp(
+                prefix=".runninghub-points.",
+                suffix=".tmp",
+                dir=str(RUNNINGHUB_POINTS_CACHE_PATH.parent),
             )
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fd = -1
+                    json.dump({"observed_at": observed_at, "batches": batches}, fh)
+                os.replace(tmp, RUNNINGHUB_POINTS_CACHE_PATH)
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
         except OSError:
             pass
         return _runninghub_points_summary(batches, observed_at, "browser live")

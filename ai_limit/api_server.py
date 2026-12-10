@@ -69,6 +69,7 @@ from ai_limit.providers import (  # noqa: E402
     live_google_quota,
     live_grok_usage,
     grok_widget_profile,
+    _runninghub_batches_match_total,
 )
 from ai_limit.claude_limits import claude_weekly_model_limits, claude_cloud_session_credits  # noqa: E402
 from ai_limit.api_credits import (  # noqa: E402
@@ -538,11 +539,40 @@ def _runninghub_next_expiring_tranche(data: dict[str, Any]) -> dict[str, Any] | 
     return None
 
 
+def _runninghub_widget_expiry(live_points: Any) -> dict[str, Any] | None:
+    """Use signed menubar Cookie Bridge's fresh browser-live RunningHub batches if they match live points."""
+    row = _widget_cache_provider("runninghub")
+    if not isinstance(row, dict) or row.get("error"):
+        return None
+    if row.get("points_expiry_source") != "browser live":
+        return None
+    batches = row.get("point_batches")
+    if not isinstance(batches, list) or not batches:
+        return None
+    now = dt.datetime.now(dt.timezone.utc)
+    observed = _widget_time(row.get("points_expiry_observed_at"))
+    if observed is None or not -5 <= (now - observed).total_seconds() <= _WIDGET_FALLBACK_MAX_AGE_SECONDS:
+        return None
+    if not _runninghub_batches_match_total(batches, live_points):
+        return None
+    return {
+        "point_batches": copy.deepcopy(batches),
+        "points_next_expiry": row.get("points_next_expiry"),
+        "points_expiring_next": row.get("points_expiring_next"),
+        "points_expiry_source": "widget-bridge",
+        "points_expiry_observed_at": row.get("points_expiry_observed_at"),
+    }
+
+
 def _runninghub_payload(*, require_key: bool = False) -> dict[str, Any] | None:
     if not has_runninghub_api_key() and not require_key:
         return None
     try:
         observed_at, data = live_runninghub_status(timeout=5)
+        if data.get("points_expiry_source") != "browser live":
+            bridged = _runninghub_widget_expiry(data.get("remain_points"))
+            if bridged is not None:
+                data = {**data, **bridged}
         return {
             "provider": "runninghub",
             "available": bool(data.get("available")),

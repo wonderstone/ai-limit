@@ -177,6 +177,61 @@ class ApiServerTests(unittest.TestCase):
             payload = api_server._runninghub_payload(require_key=True)
         self.assertFalse(payload["available"])
 
+    def test_stale_cached_batches_rejected_when_live_points_drifted(self):
+        drifted_cache = {
+            "point_batches": [{"remaining": 3090.56, "granted": 8145.0, "expires_at": "2027-04-17T22:31:32Z"}],
+            "points_next_expiry": "2027-04-17T22:31:32Z",
+            "points_expiring_next": 3090.56,
+            "points_expiry_source": "cached",
+            "points_expiry_observed_at": "2026-12-06T00:00:00Z",
+        }
+        with mock.patch.dict("os.environ", {"RUNNINGHUB_API_KEY": "test-key", "RUNNINGHUB_BASE_URL": ""}), \
+                mock.patch.object(providers, "runninghub_points_expiry", return_value=drifted_cache), \
+                mock.patch("urllib.request.urlopen", return_value=_Response(json.dumps(STATUS).encode())):
+            _ts, data = live_runninghub_status()
+        self.assertEqual(data["points_expiry_source"], "stale_mismatch")
+        self.assertNotIn("point_batches", data)
+        self.assertEqual(menubar._runninghub_expiry_label(data, "zh"), "批次待刷新")
+
+    def test_widget_bridge_supplies_live_batches_to_api_server(self):
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+        status_data = {**_normalize_runninghub_status(STATUS), "points_expiry_source": "stale_mismatch"}
+        widget_row = {
+            "points_expiry_source": "browser live",
+            "points_expiry_observed_at": now_iso,
+            "points_next_expiry": "2099-01-09T14:28:00Z",
+            "points_expiring_next": 19162.3,
+            "point_batches": [{"remaining": 19162.3, "granted": 19300.0, "expires_at": "2099-01-09T14:28:00Z"}],
+        }
+        with mock.patch.object(api_server, "has_runninghub_api_key", return_value=True), \
+                mock.patch.object(api_server, "live_runninghub_status", return_value=(NOW, status_data)), \
+                mock.patch.object(api_server, "_widget_cache_provider", return_value=widget_row):
+            payload = api_server._runninghub_payload()
+        self.assertEqual(payload["points_expiry_source"], "widget-bridge")
+        self.assertEqual(payload["next_expiring_tranche"]["remaining"], 19162.3)
+
+    def test_widget_bridge_rejects_malformed_stale_or_mismatched_batches(self):
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+        stale_iso = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=600)).isoformat().replace("+00:00", "Z")
+        good_row = {
+            "points_expiry_source": "browser live",
+            "points_expiry_observed_at": now_iso,
+            "point_batches": [{"remaining": 1000.0, "expires_at": "2099-01-09T14:28:00Z"}],
+        }
+        cases = [
+            ({**good_row, "points_expiry_observed_at": stale_iso}, 1000.0),
+            ({**good_row, "points_expiry_source": "cached"}, 1000.0),
+            (good_row, 5000.0),
+            (good_row, float("nan")),
+            (good_row, True),
+            ({**good_row, "point_batches": [{"remaining": float("nan")}]}, 0.0),
+            ({**good_row, "point_batches": [{"remaining": 1000.0}, {"remaining": float("nan")}]}, 1000.0),
+            ({**good_row, "point_batches": ["bad"]}, None),
+        ]
+        for row, pts in cases:
+            with mock.patch.object(api_server, "_widget_cache_provider", return_value=row):
+                self.assertIsNone(api_server._runninghub_widget_expiry(pts))
+
 
 class MenubarTests(unittest.TestCase):
     def test_widget_shows_balance_and_coins(self):

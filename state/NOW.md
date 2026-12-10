@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-10 15:43 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-10 16:43 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.79（383）：完成多批次重叠到期 API/点数额度双边联动升级（#17，经 2 轮独立生产复审 PASS，344 tests）——在 `claude.api_credit`、`api_credits`、`runninghub`、`google_flow` 统一向后兼容输出 `next_expiring_tranche`（含 `remaining`/`granted`/`expires_at`/`hours_to_expire`/`overlap_count`/`urgency`），浮窗在多批重叠或临期部分到期时拆分展示即将到期批次与总余额，并按 48h 黄灯 / 24h 红灯高亮及同步接入「需要注意」（看板 17/17 全部完成）。
+Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.80（384）：完成双机 RunningHub 积分一致性修复与浮窗卡片布局调整（#18，经 2 轮独立生产复审 PASS，348 tests）——RunningHub 缓存批次强制与实时 `remain_points` 对账防续费后旧缓存错位、原子 0600 落盘并接入签名菜单栏 Cookie Bridge 实时批次；浮窗将 Google 卡片固定置顶第一行第一列（左上角），右侧自然上下排开 Claude 与 OpenAI（看板 18/18 全部完成）。
 
 ## 当前目标
 

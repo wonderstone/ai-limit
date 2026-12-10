@@ -885,6 +885,8 @@ def _fetch_venice(lang):
 
 def _runninghub_expiry_label(data, lang):
     """Next point expiry as local date; adds the amount when only part expires."""
+    if (data or {}).get("points_expiry_source") == "stale_mismatch":
+        return _tr(lang, "批次待刷新", "batches stale")
     raw = (data or {}).get("points_next_expiry")
     if not raw:
         return None
@@ -2798,12 +2800,35 @@ class AiLimitApp(rumps.App):
         columns = max(1, min(columns, len(blocks) or 1))
         grouped = [[] for _ in range(columns)]
         heights = [0] * columns
+
+        def _place(col_idx, blk):
+            if grouped[col_idx]:
+                heights[col_idx] += self._WIDGET_BLOCK_GAP
+            grouped[col_idx].append(blk)
+            heights[col_idx] += self._widget_detail_block_height(blk, detail_width)
+
+        def _family_of(blk):
+            return blk[0].get("family") if blk and blk[0].get("type") == "provider" else None
+
+        google_blocks = [b for b in blocks if _family_of(b) == "google"]
+        if google_blocks:
+            claude_blocks = [b for b in blocks if _family_of(b) == "claude"]
+            openai_blocks = [b for b in blocks if _family_of(b) == "openai"]
+            pinned = set(id(b) for b in (*google_blocks, *claude_blocks, *openai_blocks))
+            rest = [b for b in blocks if id(b) not in pinned]
+            for blk in google_blocks:
+                _place(0, blk)
+            right_col = 1 if columns >= 2 else 0
+            for blk in (*claude_blocks, *openai_blocks):
+                _place(right_col, blk)
+            for blk in rest:
+                index = min(range(columns), key=heights.__getitem__)
+                _place(index, blk)
+            return grouped, heights
+
         for block in blocks:
             index = min(range(columns), key=heights.__getitem__)
-            if grouped[index]:
-                heights[index] += self._WIDGET_BLOCK_GAP
-            grouped[index].append(block)
-            heights[index] += self._widget_detail_block_height(block, detail_width)
+            _place(index, block)
         return grouped, heights
 
     def _widget_grid_height(self, items, columns, item_height):

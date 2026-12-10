@@ -93,5 +93,28 @@ class ProviderPanelTests(unittest.TestCase):
                 self.assertEqual(len(matching),3)
                 self.assertTrue(any(all(x>=bx and y>=by and x+w<=bx+bw and y+h<=by+bh for _,x,y,w,h in matching) for bx,by,bw,bh,_ in frames))
 
+    def test_google_card_pinned_top_left_with_claude_and_openai_stacked_right(self):
+        app = menubar.AiLimitApp.__new__(menubar.AiLimitApp)
+        def hdr(name, family, label, order=0):
+            return {
+                "type": "section", "name": name, "color": "#86efac",
+                "family": family, "family_label": label,
+                "subsection_label": name, "subsection_order": order,
+            }
+        row = lambda name: {"name": name, "kind": "credit", "value": "$10.00", "color": "#fff", "reset": None, "pct": None}
+        details = [
+            hdr("Subscription", "claude", "Claude", 0), row("weekly"),
+            hdr("Codex", "openai", "OpenAI", 0), row("5h"),
+            {"type": "section", "name": "DeepSeek", "color": "#67e8f9"}, row("API"),
+            hdr("Antigravity", "google", "Google", 0), row("Gemini"),
+            hdr("Gemini App", "google", "Google", 1), row("Weekly"),
+            hdr("Google Flow", "google", "Google", 3), row("Flow"),
+        ]
+        cols2, _ = app._widget_detail_columns(details, 2, 300)
+        self.assertEqual(cols2[0][0][0]["name"], "Google")
+        self.assertEqual([b[0]["name"] for b in cols2[1][:2]], ["Claude", "OpenAI"])
+        cols1, _ = app._widget_detail_columns(details, 1, 300)
+        self.assertEqual([b[0]["name"] for b in cols1[0][:3]], ["Google", "Claude", "OpenAI"])
+
 
 if __name__=='__main__':unittest.main()
