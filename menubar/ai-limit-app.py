@@ -1622,6 +1622,64 @@ def _codex_credit_summary(data, lang="zh"):
     return _tr(lang, f"Codex 积分 {balance}", f"Codex credits {balance}")
 
 
+def _codex_credit_rows(data, lang="zh", *, now_epoch=None):
+    """Build 1 or 2 widget rows for Codex credits with FIFO tranche expiry split."""
+    credits = data.get("credits") if isinstance(data, dict) else None
+    if not isinstance(credits, dict):
+        return []
+    default_color = "#93c5fd"
+    if _credit_bool(credits.get("unlimited")):
+        return [(_tr(lang, "积分", "Credits"), _tr(lang, "不限量", "unlimited"), default_color, None)]
+    has_credits = credits.get("has_credits", credits.get("hasCredits"))
+    if not _credit_bool(has_credits):
+        return []
+    raw_balance = credits.get("balance")
+    total_str = _format_codex_credit_balance(raw_balance) or _tr(lang, "可用", "available")
+    batches = credits.get("batches")
+    tranche = summarize_next_expiring_tranche(batches, now_epoch=now_epoch) if isinstance(batches, list) else None
+    if tranche is None and isinstance(credits.get("next_expiring_tranche"), dict):
+        raw_t = credits["next_expiring_tranche"]
+        tranche = summarize_next_expiring_tranche(
+            [{"remaining": raw_t.get("remaining"), "granted": raw_t.get("granted"), "expires_at": raw_t.get("expires_at")}],
+            now_epoch=now_epoch,
+        )
+        if tranche is not None:
+            raw_ov = raw_t.get("overlap_count")
+            if isinstance(raw_ov, int) and not isinstance(raw_ov, bool) and raw_ov > 1:
+                tranche["overlap_count"] = raw_ov
+    if tranche is None:
+        return [(_tr(lang, "积分", "Credits"), total_str, default_color, None)]
+    urgency = tranche.get("urgency")
+    rem_val = float(tranche.get("remaining") or 0)
+    alert_urgency = urgency if urgency in {"red", "yellow"} and rem_val >= 100.0 else None
+    urgent_color = _tranche_urgency_color(urgency, default_color)
+    overlap_n = int(tranche.get("overlap_count") or 1)
+    total_num = None
+    if raw_balance is not None and not isinstance(raw_balance, bool):
+        try:
+            parsed_total = float(str(raw_balance).strip().replace(",", ""))
+            if math.isfinite(parsed_total):
+                total_num = parsed_total
+        except (TypeError, ValueError):
+            pass
+    partial = total_num is not None and rem_val < total_num - 0.01
+    countdown = _tranche_countdown_label(tranche, lang)
+    if overlap_n > 1 or (partial and urgency in {"red", "yellow"}):
+        exp_val = _format_codex_credit_balance(rem_val) or total_str
+        exp_label = f"{_tr(lang, '即将到期积分', 'Expiring credits')} · {countdown}"
+        tot_label = (
+            f"{_tr(lang, '总积分', 'Total credits')} · {_tr(lang, f'含 {overlap_n} 批重叠', f'{overlap_n} overlapping')}"
+            if overlap_n > 1
+            else _tr(lang, "总积分", "Total credits")
+        )
+        return [
+            (exp_label, exp_val, urgent_color, alert_urgency),
+            (tot_label, total_str, default_color, None),
+        ]
+    label = f"{_tr(lang, '积分', 'Credits')} · {countdown}"
+    return [(label, total_str, urgent_color, alert_urgency)]
+
+
 def _grok_credit_text(data):
     """Prepaid Extra Usage Credits; hidden at $0 like the empty Grok page row."""
     cents = (data or {}).get("prepaid_balance_cents") or 0
@@ -3886,10 +3944,8 @@ class AiLimitApp(rumps.App):
                         subsection=_tr(lang, "Codex 用量与积分", "Codex usage & credits"))
                 for item in entries:
                     append(item["name"], item["pct"], item.get("disabled", False), reset=item.get("reset"), unknown=item.get("unknown", False))
-                credit_text = _codex_credit_summary(self._codex or {}, lang)
-                if credit_text:
-                    value = credit_text.removeprefix("Codex 积分 ").removeprefix("Codex credits ")
-                    append(_tr(lang, "积分", "Credits"), value=value, kind="credit", color="#93c5fd")
+                for row_name, row_val, row_color, row_urgency in _codex_credit_rows(self._codex or {}, lang):
+                    append(row_name, value=row_val, kind="credit", color=row_color, expiry_urgency=row_urgency)
         if "deepseek" in services and self._deepseek and not self._deepseek.get("error"):
             primary = self._deepseek.get("primary") or {}
             section("DeepSeek", "#67e8f9")

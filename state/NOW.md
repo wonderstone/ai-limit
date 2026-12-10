@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-11 11:46 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-11 12:04 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.82（386）：完成 Google Flow 被动 SSO 放行与 Mini `api_credits` Cookie Bridge 闭环（#19，经独立生产复审 PASS，352 tests）——`google_flow` 首次 GET 放行 `accounts.google.com` 被动 SSO（RPC POST 仍严格同源）并输出脱敏 `profile_diagnostics`，且 LaunchAgent 在 `Chrome/Default` 遇 TCC 拒读时优先取签名菜单栏 `Chrome/Default` 桥接读数，彻底告别闲置 Canary；`api_credits` 接入签名菜单栏 Cookie Bridge（经 `_spendable_view` 动态重算新到期 grant），Mac mini `/v1/quota` 3/3 读出 OpenAI/Google/Claude API 积分与按批到期明细（看板 19/19 全部完成）。
+Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.83（387）：在 0.3.82 Google Flow 被动 SSO + Mini api_credits Cookie Bridge 闭环（#19）基础上，新增 Codex 积分逐批到期读取与浮窗拆分展示（#20，经 2 轮独立生产复审 PASS，353 tests）——经 ChatGPT 只读接口拉取 `remaining_balance` 批次明细（含防解压炸弹上限与非致命降级），`providers.codex` 动态输出 `credits.batches` 与 `next_expiring_tranche`，浮窗按最早到期批次拆分展示并接入 48h 黄/24h 红提示与「需要注意」（看板 20/20 全部完成）。
 
 ## 当前目标
 

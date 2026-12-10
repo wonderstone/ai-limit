@@ -16,6 +16,7 @@ import time
 import urllib.parse
 import urllib.request
 
+from ai_limit._credit_types import _number as _credit_number, _parse_expiry as _parse_credit_expiry, summarize_next_expiring_tranche
 from ai_limit.i18n import t
 from ai_limit.version import __version__
 from ai_limit.keychain_status import default_keychain_locked
@@ -741,18 +742,78 @@ def _optional_bool(value):
     return bool(value)
 
 
-def _normalize_codex_credits(credits: dict | None) -> dict | None:
+_CODEX_ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_CODEX_REMAINING_BALANCE_MAX_BYTES = 256 * 1024
+_CODEX_REMAINING_BALANCE_MAX_BATCHES = 128
+
+
+def _normalize_codex_credit_batches(details: list | None) -> list[dict]:
+    """Normalize ChatGPT remaining_balance expiring_balance_details sorted earliest-first."""
+    if not isinstance(details, list) or not details:
+        return []
+    parsed: list[tuple[float, dict]] = []
+    for item in details[:_CODEX_REMAINING_BALANCE_MAX_BATCHES]:
+        if not isinstance(item, dict):
+            continue
+        rem = _credit_number(item.get("amount_remaining", item.get("remaining")))
+        if rem is None or rem < 0:
+            continue
+        exp_raw = str(item.get("expiry_date", item.get("expires_at")) or "").strip()
+        exp_ts = _parse_credit_expiry(exp_raw)
+        if exp_ts is None:
+            continue
+        granted = _credit_number(item.get("amount_granted", item.get("granted")))
+        if granted is not None and granted < 0:
+            granted = None
+        grant_type_raw = item.get("grant_type")
+        grant_type = (
+            "".join(ch for ch in grant_type_raw.strip() if ch >= " " and ch != "\x7f")[:64] or None
+            if isinstance(grant_type_raw, str)
+            else None
+        )
+        batch: dict = {
+            "remaining": round(rem, 6),
+            "expires_at": exp_raw,
+        }
+        if granted is not None:
+            batch["granted"] = round(granted, 6)
+        if grant_type is not None:
+            batch["grant_type"] = grant_type
+        parsed.append((exp_ts, batch))
+    parsed.sort(key=lambda row: row[0])
+    return [row[1] for row in parsed]
+
+
+def _normalize_codex_credits(
+    credits: dict | None,
+    *,
+    remaining_balance: dict | None = None,
+) -> dict | None:
     """Normalize app-server camelCase and web snake_case credit snapshots."""
     if not isinstance(credits, dict):
         return None
     known_fields = {"hasCredits", "has_credits", "unlimited", "balance"}
     if not known_fields.intersection(credits):
         return None
-    return {
+    normalized = {
         "has_credits": _optional_bool(credits.get("hasCredits", credits.get("has_credits"))),
         "unlimited": _optional_bool(credits.get("unlimited")),
         "balance": credits.get("balance"),
     }
+    raw_details = None
+    if isinstance(remaining_balance, dict):
+        raw_details = remaining_balance.get("expiring_balance_details")
+        if normalized["balance"] is None and remaining_balance.get("balance") is not None:
+            normalized["balance"] = remaining_balance.get("balance")
+    elif isinstance(credits.get("batches"), list):
+        raw_details = credits.get("batches")
+    batches = _normalize_codex_credit_batches(raw_details)
+    if batches:
+        normalized["batches"] = batches
+        tranche = summarize_next_expiring_tranche(batches)
+        if tranche is not None:
+            normalized["next_expiring_tranche"] = tranche
+    return normalized
 
 
 def _normalize_rate_limit_reset_credits(summary: dict | None) -> dict | None:
@@ -979,7 +1040,7 @@ def _chatgpt_session_expired_message() -> str:
     )
 
 
-def _get_chatgpt_access_token(cookie_header: str, timeout: int) -> str:
+def _get_chatgpt_session(cookie_header: str, timeout: int) -> tuple[str, str | None]:
     import urllib.error
     import urllib.request
 
@@ -1010,7 +1071,61 @@ def _get_chatgpt_access_token(cookie_header: str, timeout: int) -> str:
                 "please log in to chatgpt.com in your browser",
             )
         )
+    account = data.get("account")
+    raw_account_id = account.get("id") if isinstance(account, dict) else None
+    account_id = (
+        raw_account_id.strip()
+        if isinstance(raw_account_id, str) and _CODEX_ACCOUNT_ID_RE.fullmatch(raw_account_id.strip())
+        else None
+    )
+    return token, account_id
+
+
+def _get_chatgpt_access_token(cookie_header: str, timeout: int) -> str:
+    token, _account_id = _get_chatgpt_session(cookie_header, timeout)
     return token
+
+
+def _fetch_codex_remaining_balance(
+    cookie_header: str,
+    token: str,
+    account_id: str,
+    timeout: int,
+) -> dict | None:
+    """Read-only fetch of per-batch Codex credit expiry details (non-fatal)."""
+    import gzip
+    import http.client
+    import io
+    import urllib.error
+    import urllib.request
+    import zlib
+
+    if not isinstance(account_id, str) or not _CODEX_ACCOUNT_ID_RE.fullmatch(account_id):
+        return None
+    req = urllib.request.Request(
+        f"https://chatgpt.com/backend-api/accounts/{account_id}/remaining_balance",
+        headers=_chatgpt_headers(cookie_header, bearer=token),
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=min(max(1, int(timeout)), 8)) as response:
+            raw = response.read(_CODEX_REMAINING_BALANCE_MAX_BYTES + 1)
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError, ValueError, TypeError):
+        return None
+    if len(raw) > _CODEX_REMAINING_BALANCE_MAX_BYTES:
+        return None
+    if raw[:2] == b"\x1f\x8b":
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
+                raw = gz.read(_CODEX_REMAINING_BALANCE_MAX_BYTES + 1)
+        except (OSError, EOFError, zlib.error):
+            return None
+        if len(raw) > _CODEX_REMAINING_BALANCE_MAX_BYTES:
+            return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _normalize_web_rate_limits(data: dict) -> dict:
@@ -1150,7 +1265,7 @@ def _codex_web_usage_with(cookies, timeout: int):
     import urllib.request
 
     cookie_header = "; ".join(f"{name}={value}" for name, value in cookies)
-    token = _get_chatgpt_access_token(cookie_header, timeout)
+    token, session_account_id = _get_chatgpt_session(cookie_header, timeout)
     req = urllib.request.Request(
         "https://chatgpt.com/backend-api/codex/usage",
         headers=_chatgpt_headers(cookie_header, bearer=token),
@@ -1182,7 +1297,22 @@ def _codex_web_usage_with(cookies, timeout: int):
     except json.JSONDecodeError as exc:
         raise CodexWebError("non-JSON response") from exc
 
-    return datetime.datetime.now(datetime.timezone.utc), _normalize_web_rate_limits(data)
+    normalized = _normalize_web_rate_limits(data)
+    credits = normalized.get("credits")
+    if isinstance(credits, dict) and credits.get("has_credits") and not credits.get("unlimited"):
+        raw_usage_acct = data.get("account_id")
+        cleaned_usage_acct = raw_usage_acct.strip() if isinstance(raw_usage_acct, str) else ""
+        account_id = session_account_id or (
+            cleaned_usage_acct if _CODEX_ACCOUNT_ID_RE.fullmatch(cleaned_usage_acct) else None
+        )
+        if account_id:
+            remaining_balance = _fetch_codex_remaining_balance(cookie_header, token, account_id, timeout)
+            if isinstance(remaining_balance, dict):
+                enriched = _normalize_codex_credits(credits, remaining_balance=remaining_balance)
+                if enriched is not None:
+                    normalized["credits"] = enriched
+
+    return datetime.datetime.now(datetime.timezone.utc), normalized
 
 
 def load_window_cache():

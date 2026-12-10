@@ -215,12 +215,38 @@ def _window_payload(rate_limits: dict[str, Any], window: str) -> dict[str, Any] 
     }
 
 
+def _codex_next_expiring_tranche(credits: Any) -> dict[str, Any] | None:
+    if not isinstance(credits, dict) or credits.get("unlimited") or not credits.get("has_credits"):
+        return None
+    batches = credits.get("batches")
+    if isinstance(batches, list) and batches:
+        return summarize_next_expiring_tranche(batches)
+    return None
+
+
+def _refresh_codex_tranche(payload: dict[str, Any]) -> dict[str, Any]:
+    result = dict(payload)
+    credits = result.get("credits")
+    if isinstance(credits, dict):
+        credits_copy = dict(credits)
+        tranche = _codex_next_expiring_tranche(credits_copy)
+        if tranche is not None:
+            credits_copy["next_expiring_tranche"] = tranche
+        else:
+            credits_copy.pop("next_expiring_tranche", None)
+        result["credits"] = credits_copy
+        result["next_expiring_tranche"] = tranche
+    elif "next_expiring_tranche" in result:
+        result["next_expiring_tranche"] = None
+    return result
+
+
 def _codex_payload(*, allow_app_server: bool = False) -> dict[str, Any]:
     cache_key = "allow_app_server" if allow_app_server else "safe"
     cached = _CODEX_CACHE.get(cache_key)
     now_ts = dt.datetime.now(dt.timezone.utc).timestamp()
     if cached and now_ts - cached[0] <= CODEX_CACHE_TTL_SECONDS:
-        payload = dict(cached[1])
+        payload = _refresh_codex_tranche(cached[1])
         payload["cache"] = {
             "status": "hit",
             "ttl_seconds": CODEX_CACHE_TTL_SECONDS,
@@ -231,7 +257,7 @@ def _codex_payload(*, allow_app_server: bool = False) -> dict[str, Any]:
         disk_cached = _read_codex_disk_cache(now_ts)
         if disk_cached is not None and disk_cached.get("cache", {}).get("status") == "disk-hit":
             _CODEX_CACHE[cache_key] = (now_ts, disk_cached)
-            return disk_cached
+            return _refresh_codex_tranche(disk_cached)
 
     try:
         observed_at, rate_limits, source, fallback_reason = current_codex_rate_limits(
@@ -286,7 +312,7 @@ def _read_codex_disk_cache(now_ts: float) -> dict[str, Any] | None:
     age_seconds = now_ts - float(cached_at)
     if age_seconds < 0 or age_seconds > CODEX_DISK_STALE_SECONDS:
         return None
-    result = dict(payload)
+    result = _refresh_codex_tranche(payload)
     result["cache"] = {
         "status": "disk-hit" if age_seconds <= CODEX_CACHE_TTL_SECONDS else "stale-disk-hit",
         "ttl_seconds": CODEX_CACHE_TTL_SECONDS,
@@ -320,7 +346,8 @@ def _codex_rate_limits_payload(
     weekly = _window_payload(rate_limits, "weekly")
     buckets = rate_limits.get("buckets") if isinstance(rate_limits.get("buckets"), list) else []
     groups = rate_limits.get("groups") if isinstance(rate_limits.get("groups"), list) else []
-    return {
+    credits_raw = rate_limits.get("credits") or None
+    payload = {
         "provider": "codex",
         "available": True,
         "source": source,
@@ -339,13 +366,15 @@ def _codex_rate_limits_payload(
         "buckets": buckets,
         "primary": rate_limits.get("primary") or None,
         "secondary": rate_limits.get("secondary") or None,
-        "credits": rate_limits.get("credits") or None,
+        "credits": credits_raw,
+        "next_expiring_tranche": None,
         "rate_limit_reset_credits": rate_limits.get("rate_limit_reset_credits") or None,
         "group_count": len(groups),
         "bucket_count": len(buckets),
         "fallback_reason": fallback_reason,
         "cache": {"status": cache_status, "ttl_seconds": CODEX_CACHE_TTL_SECONDS, "age_seconds": 0},
     }
+    return _refresh_codex_tranche(payload)
 
 
 def _widget_percent(value: Any) -> float | int | None:
@@ -1228,6 +1257,8 @@ def _stale_fallback(name: str, reason: str, error_text: str) -> dict[str, Any] |
         result["next_expiring_tranche"] = _runninghub_next_expiring_tranche(result)
     elif name == "google_flow":
         result["next_expiring_tranche"] = _google_flow_next_expiring_tranche(result)
+    elif name == "codex":
+        result = _refresh_codex_tranche(result)
     result["stale"] = True
     result["stale_reason"] = reason
     result["stale_error"] = error_text
