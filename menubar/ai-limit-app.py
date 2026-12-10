@@ -71,6 +71,7 @@ from ai_limit.api_credits import (
     OPENAI_BILLING_URL,
     claude_api_credit_legacy,
     live_api_credit_balances,
+    summarize_next_expiring_tranche,
 )
 from ai_limit.providers import (
     live_codex_web_usage,
@@ -1441,6 +1442,94 @@ def _inline_credit_label(base, amount, grants, lang, *, page_expiry=None, is_pag
             return f"{base} · {expiry}"
         return f"{base} · {_tr(lang, '到期未知', 'expiry unknown')}"
     return base
+
+
+def _tranche_urgency_color(urgency, default_color):
+    if urgency == "red":
+        return "#fca5a5"
+    if urgency == "yellow":
+        return "#fbbf24"
+    return default_color
+
+
+def _tranche_countdown_label(tranche, lang):
+    raw_hours = tranche.get("hours_to_expire")
+    if isinstance(raw_hours, bool) or not isinstance(raw_hours, (int, float)) or not math.isfinite(float(raw_hours)):
+        hours = None
+    else:
+        hours = max(0.0, float(raw_hours))
+    if hours is not None and hours <= 24.0:
+        h = max(1, int(round(hours)))
+        return _tr(lang, f"{h}h内到期", f"{h}h left")
+    if hours is not None and hours <= 48.0:
+        return _tr(lang, "明天到期", "tomorrow")
+    raw = str(tranche.get("expires_at") or "").strip()
+    try:
+        local_dt = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone()
+        now_local = datetime.datetime.now().astimezone()
+        return local_dt.strftime("%m-%d" if local_dt.year == now_local.year else "%Y-%m-%d")
+    except (ValueError, TypeError, OverflowError, OSError):
+        return _tr(lang, "即将到期", "expiring")
+
+
+def _api_credit_balance_rows(
+    base_zh,
+    base_en,
+    amount,
+    currency,
+    grants,
+    lang,
+    default_color,
+    *,
+    page_expiry=None,
+    is_page_snapshot=False,
+    now_epoch=None,
+):
+    """Build 1 or 2 widget rows for a credit bucket, splitting overlapping tranches cleanly."""
+    base = _tr(lang, base_zh, base_en)
+    tranche = None if is_page_snapshot else summarize_next_expiring_tranche(grants, now_epoch=now_epoch)
+    if tranche is None:
+        return [(
+            _inline_credit_label(
+                base, amount, grants, lang,
+                page_expiry=page_expiry, is_page_snapshot=is_page_snapshot,
+            ),
+            _api_credit_money(amount, currency, lang),
+            default_color,
+            None,
+        )]
+    urgency = tranche.get("urgency")
+    tranche_rem = float(tranche.get("remaining") or 0)
+    alert_urgency = urgency if urgency in {"red", "yellow"} and tranche_rem >= 1.0 else None
+    urgent_color = _tranche_urgency_color(urgency, default_color)
+    overlap_n = int(tranche.get("overlap_count") or 1)
+    partial = (
+        not isinstance(amount, bool)
+        and isinstance(amount, (int, float))
+        and math.isfinite(amount)
+        and tranche_rem < float(amount) - 0.01
+    )
+    if overlap_n > 1 or (partial and urgency in {"red", "yellow"}):
+        countdown = _tranche_countdown_label(tranche, lang)
+        expiring_label = f"{_tr(lang, '即将到期', 'Expiring soon')} · {countdown}"
+        total_label = (
+            f"{base} · {_tr(lang, f'含 {overlap_n} 批重叠', f'{overlap_n} overlapping')}"
+            if overlap_n > 1
+            else base
+        )
+        return [
+            (expiring_label, _api_credit_money(tranche_rem, currency, lang), urgent_color, alert_urgency),
+            (total_label, _api_credit_money(amount, currency, lang), default_color, None),
+        ]
+    if urgency in {"red", "yellow"}:
+        label = f"{base} · {_tranche_countdown_label(tranche, lang)}"
+        return [(label, _api_credit_money(tranche_rem, currency, lang), urgent_color, alert_urgency)]
+    return [(
+        _inline_credit_label(base, amount, grants, lang),
+        _api_credit_money(amount, currency, lang),
+        default_color,
+        None,
+    )]
 
 
 def _api_credit_relative_age(seconds, lang):
@@ -3455,10 +3544,15 @@ class AiLimitApp(rumps.App):
         provider = "AI"
         provider_codes = {
             "Claude": "CL",
+            "Claude API": "CL",
             "CodeX": "CX",
+            "OpenAI API": "OA",
             "Antigravity": "AG",
             "Gemini App": "GM",
+            "Google AI Studio": "GG",
+            "Google Flow": "GF",
             "Copilot": "CP",
+            "Copilot Free": "CP",
             "Grok": "GK",
             "DeepSeek": "DS",
             "Venice": "VN",
@@ -3467,7 +3561,23 @@ class AiLimitApp(rumps.App):
         }
         for item in self._widget_detail_rows(include_disabled=False):
             if item.get("type") == "section":
-                provider = provider_codes.get(item.get("name"), "AI")
+                sec_name = str(item.get("name") or "").split(" · ")[0]
+                provider = provider_codes.get(sec_name, "AI")
+                continue
+            exp_urgency = item.get("expiry_urgency")
+            if exp_urgency in {"red", "yellow"}:
+                tone_pct = 0 if exp_urgency == "red" else 15
+                bg, border, fg, symbol = _widget_risk_tone(tone_pct)
+                rows.append({
+                    "text": _short_widget_name(f"{provider} · {item['name']}", 42),
+                    "provider": provider,
+                    "value": item["value"],
+                    "bg": bg,
+                    "border": border,
+                    "fg": fg,
+                    "symbol": symbol,
+                    "pct": -1 if exp_urgency == "red" else 15,
+                })
                 continue
             if item.get("kind") != "percent":
                 continue
@@ -3510,7 +3620,7 @@ class AiLimitApp(rumps.App):
         rows = [
             row for row in self._widget_detail_rows(include_disabled=False)
             if row.get("type") != "section" and not row.get("disabled")
-            and row.get("kind") not in {"freshness", "metadata"}
+            and row.get("kind") == "percent"
         ]
         if not rows:
             return [("AI", "OK", "text", False)]
@@ -3564,7 +3674,7 @@ class AiLimitApp(rumps.App):
                 row["stale"] = True
             rows.append(row)
 
-        def append(name, pct=None, disabled=False, value=None, reset=None, unknown=False, kind="percent", color=None):
+        def append(name, pct=None, disabled=False, value=None, reset=None, unknown=False, kind="percent", color=None, expiry_urgency=None):
             if disabled and not include_disabled:
                 return
             if unknown and not include_disabled:
@@ -3588,6 +3698,7 @@ class AiLimitApp(rumps.App):
                     _STALE_VALUE_COLOR if stale_section[0] else (color or _widget_risk_color(pct))),
                 "disabled": disabled or unknown,
                 "kind": kind,
+                **({"expiry_urgency": expiry_urgency} if expiry_urgency in {"red", "yellow"} else {}),
                 **({"stale": True} if stale_section[0] and not (disabled or unknown) else {}),
             })
 
@@ -3682,20 +3793,24 @@ class AiLimitApp(rumps.App):
                 if is_page:
                     balance_rows = (("total", "官网总余额", "Website balance", None),)
                 for key, zh_name, en_name, bucket_grants in balance_rows:
-                    row_label = _inline_credit_label(
-                        _tr(lang, zh_name, en_name),
+                    for row_label, row_value, row_color, row_urgency in _api_credit_balance_rows(
+                        zh_name,
+                        en_name,
                         record.get(key),
+                        record.get("currency"),
                         bucket_grants,
                         lang,
+                        color,
                         page_expiry=record.get("next_expiry") if is_page else None,
                         is_page_snapshot=is_page,
-                    )
-                    append(
-                        row_label,
-                        value=_api_credit_money(record.get(key), record.get("currency"), lang),
-                        kind="credit",
-                        color=color,
-                    )
+                    ):
+                        append(
+                            row_label,
+                            value=row_value,
+                            kind="credit",
+                            color=row_color,
+                            expiry_urgency=row_urgency,
+                        )
                 freshness = _api_credit_relative_age(age, lang)
                 freshness_color = "#a1a1aa"
                 if refresh_failed:
@@ -3771,16 +3886,54 @@ class AiLimitApp(rumps.App):
             # tasks and the wallet pays for enterprise API calls. The legacy
             # remainCoins number is not shown on the account pages, so not here.
             if self._runninghub.get("remain_points") is not None:
-                expiry_label = _runninghub_expiry_label(self._runninghub, lang)
-                points_label = _tr(lang, "积分", "Points")
-                if expiry_label:
-                    points_label = f"{points_label} · {expiry_label}"
-                append(
-                    points_label,
-                    value=f"{self._runninghub['remain_points']:,.0f}",
-                    kind="balance",
-                    color="#c4b5fd",
-                )
+                rh_batches = self._runninghub.get("point_batches")
+                rh_tranche = summarize_next_expiring_tranche(rh_batches) if isinstance(rh_batches, list) else None
+                if rh_tranche is None and self._runninghub.get("points_next_expiry"):
+                    rh_rem = self._runninghub.get("points_expiring_next")
+                    if rh_rem is None:
+                        rh_rem = self._runninghub.get("remain_points")
+                    rh_tranche = summarize_next_expiring_tranche([
+                        {"remaining": rh_rem, "expires_at": self._runninghub["points_next_expiry"]}
+                    ])
+                rh_urgency = rh_tranche.get("urgency") if rh_tranche else None
+                rh_rem_val = float((rh_tranche or {}).get("remaining") or 0)
+                rh_alert = rh_urgency if rh_urgency in {"red", "yellow"} and rh_rem_val >= 100.0 else None
+                rh_total = float(self._runninghub["remain_points"])
+                rh_partial = bool(rh_tranche and rh_rem_val < rh_total - 0.5)
+                if rh_tranche and (int(rh_tranche.get("overlap_count") or 1) > 1 or (rh_partial and rh_urgency in {"red", "yellow"})):
+                    append(
+                        f"{_tr(lang, '即将到期积分', 'Expiring points')} · {_tranche_countdown_label(rh_tranche, lang)}",
+                        value=f"{rh_rem_val:,.0f}",
+                        kind="balance",
+                        color=_tranche_urgency_color(rh_urgency, "#c4b5fd"),
+                        expiry_urgency=rh_alert,
+                    )
+                    ov = int(rh_tranche["overlap_count"])
+                    tot_label = (
+                        f"{_tr(lang, '总积分', 'Total points')} · {_tr(lang, f'含 {ov} 批重叠', f'{ov} overlapping')}"
+                        if ov > 1
+                        else _tr(lang, "总积分", "Total points")
+                    )
+                    append(
+                        tot_label,
+                        value=f"{self._runninghub['remain_points']:,.0f}",
+                        kind="balance",
+                        color="#c4b5fd",
+                    )
+                else:
+                    expiry_label = _runninghub_expiry_label(self._runninghub, lang)
+                    points_label = _tr(lang, "积分", "Points")
+                    if rh_urgency in {"red", "yellow"} and rh_tranche:
+                        points_label = f"{points_label} · {_tranche_countdown_label(rh_tranche, lang)}"
+                    elif expiry_label:
+                        points_label = f"{points_label} · {expiry_label}"
+                    append(
+                        points_label,
+                        value=f"{self._runninghub['remain_points']:,.0f}",
+                        kind="balance",
+                        color=_tranche_urgency_color(rh_urgency, "#c4b5fd"),
+                        expiry_urgency=rh_alert,
+                    )
             append(
                 _tr(lang, "钱包", "Wallet"),
                 value=_fmt_balance_compact(self._runninghub.get("primary") or {}),
@@ -3815,16 +3968,47 @@ class AiLimitApp(rumps.App):
             valid_balance = isinstance(balance_total, int) and not isinstance(balance_total, bool) and balance_total >= 0
             if flow and not flow.get("error") and valid_balance:
                 section("Google Flow", "#86efac", flow, family="google", subsection="Google Flow", order=3)
+                sub_credits = flow.get("subscription_credits")
+                flow_exp = flow.get("reset_at") or flow.get("reset_time")
+                if sub_credits is None:
+                    flow_rem = balance_total if (balance_total > 0 and not flow.get("top_up_credits")) else None
+                elif not isinstance(sub_credits, bool) and isinstance(sub_credits, (int, float)) and math.isfinite(sub_credits) and sub_credits > 0:
+                    flow_rem = sub_credits
+                else:
+                    flow_rem = None
+                flow_tranche = summarize_next_expiring_tranche([{"remaining": flow_rem, "expires_at": flow_exp}]) if (flow_rem and flow_exp) else None
+                flow_urgency = flow_tranche.get("urgency") if flow_tranche else None
+                flow_rem_val = float((flow_tranche or {}).get("remaining") or 0)
+                flow_alert = flow_urgency if flow_urgency in {"red", "yellow"} and flow_rem_val >= 100.0 else None
                 reset_label = _google_flow_reset_label(flow, lang)
-                flow_name = _tr(lang, "Flow 点数", "Flow credits")
-                if reset_label:
-                    flow_name = f"{flow_name} · {reset_label}"
-                append(
-                    flow_name,
-                    value=f"{balance_total:,}",
-                    kind="balance",
-                    color="#86efac",
-                )
+                flow_partial = bool(flow_tranche and flow_rem_val < float(balance_total) - 0.5)
+                if flow_tranche and flow_partial and flow_urgency in {"red", "yellow"}:
+                    append(
+                        f"{_tr(lang, '月度点数', 'Monthly credits')} · {_tranche_countdown_label(flow_tranche, lang)}",
+                        value=f"{flow_rem_val:,.0f}",
+                        kind="balance",
+                        color=_tranche_urgency_color(flow_urgency, "#86efac"),
+                        expiry_urgency=flow_alert,
+                    )
+                    append(
+                        _tr(lang, "Flow 总点数", "Flow total"),
+                        value=f"{balance_total:,}",
+                        kind="balance",
+                        color="#86efac",
+                    )
+                else:
+                    flow_name = _tr(lang, "Flow 点数", "Flow credits")
+                    if flow_urgency in {"red", "yellow"} and flow_tranche:
+                        flow_name = f"{flow_name} · {_tranche_countdown_label(flow_tranche, lang)}"
+                    elif reset_label:
+                        flow_name = f"{flow_name} · {reset_label}"
+                    append(
+                        flow_name,
+                        value=f"{balance_total:,}",
+                        kind="balance",
+                        color=_tranche_urgency_color(flow_urgency, "#86efac"),
+                        expiry_urgency=flow_alert,
+                    )
                 top_up = flow.get("top_up_credits")
                 if isinstance(top_up, int) and not isinstance(top_up, bool) and top_up > 0:
                     append(

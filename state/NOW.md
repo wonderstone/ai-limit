@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-09 21:52 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-10 15:43 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.78（382）：首轮联合自检全部 7 卡（#9–#15）经 mini-claude-ops Mac mini 真机复验 PASS 且双机全员恢复全绿（Air 11/11、Mini 12/12）；同时完成 Ops 2 条复验细节优化（Copilot 零配额子池 waiting_reset_buckets 与 Mini api_credits 权限边界免催登），并安全加固纳入 InfoWeave 本地 cookie 导出工具（`ai_limit/cookie_export.py` 与 `docs/COOKIE_EXPORT.md`，经 2 轮独立安全复审 PASS，看板 16/16 全部完成）。
+Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.79（383）：完成多批次重叠到期 API/点数额度双边联动升级（#17，经 2 轮独立生产复审 PASS，344 tests）——在 `claude.api_credit`、`api_credits`、`runninghub`、`google_flow` 统一向后兼容输出 `next_expiring_tranche`（含 `remaining`/`granted`/`expires_at`/`hours_to_expire`/`overlap_count`/`urgency`），浮窗在多批重叠或临期部分到期时拆分展示即将到期批次与总余额，并按 48h 黄灯 / 24h 红灯高亮及同步接入「需要注意」（看板 17/17 全部完成）。
 
 ## 当前目标
 

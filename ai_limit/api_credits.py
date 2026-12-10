@@ -374,6 +374,60 @@ def _parse_expiry(value: Any) -> float | None:
     return parsed.timestamp()
 
 
+def summarize_next_expiring_tranche(
+    tranches: Any,
+    *,
+    now_epoch: float | None = None,
+) -> dict[str, Any] | None:
+    """Summarize the earliest active spendable tranche (FIFO) for overlap/expiry tracking."""
+    if not isinstance(tranches, list) or not tranches:
+        return None
+    if now_epoch is None:
+        now = time.time()
+    else:
+        if isinstance(now_epoch, bool) or not isinstance(now_epoch, (int, float)) or not math.isfinite(float(now_epoch)):
+            return None
+        now = float(now_epoch)
+    active: list[tuple[float, str, float, float | None]] = []
+    for item in tranches:
+        if not isinstance(item, dict):
+            continue
+        if item.get("expired") is True or item.get("spendable") is False:
+            continue
+        rem = _number(item.get("remaining"))
+        if rem is None or rem <= 0:
+            continue
+        exp_raw = str(item.get("expires_at") or "").strip()
+        exp_ts = _parse_expiry(exp_raw)
+        if exp_ts is None or exp_ts <= now:
+            continue
+        granted = _number(item.get("granted"))
+        active.append((exp_ts, exp_raw, rem, granted))
+    if not active:
+        return None
+    min_ts = min(row[0] for row in active)
+    earliest_rows = [row for row in active if abs(row[0] - min_ts) < 1.0]
+    earliest_raw = earliest_rows[0][1]
+    rem_sum = sum(row[2] for row in earliest_rows)
+    granted_vals = [row[3] for row in earliest_rows]
+    granted_sum = sum(v for v in granted_vals if v is not None) if all(v is not None for v in granted_vals) else None
+    hours_to_expire = max(0.0, round((min_ts - now) / 3600.0, 2))
+    if hours_to_expire <= 24.0:
+        urgency = "red"
+    elif hours_to_expire <= 48.0:
+        urgency = "yellow"
+    else:
+        urgency = "normal"
+    return {
+        "remaining": round(rem_sum, 2),
+        "granted": round(granted_sum, 2) if granted_sum is not None else None,
+        "expires_at": earliest_raw,
+        "hours_to_expire": hours_to_expire,
+        "overlap_count": len(active),
+        "urgency": urgency,
+    }
+
+
 def _spendable_view(payload: dict[str, Any], *, now_epoch: float, status: str, checked_at: str, error_code: str | None) -> dict[str, Any]:
     view = deepcopy(payload)
     view["status"] = status
@@ -408,6 +462,12 @@ def _spendable_view(payload: dict[str, Any], *, now_epoch: float, status: str, c
         else:
             # The cached source total may include a grant that has since expired.
             view["total"] = None
+    combined_grants: list[Any] = []
+    if isinstance(view.get("grants"), list):
+        combined_grants.extend(view["grants"])
+    if isinstance(view.get("purchased_grants"), list):
+        combined_grants.extend(view["purchased_grants"])
+    view["next_expiring_tranche"] = summarize_next_expiring_tranche(combined_grants, now_epoch=now_epoch)
     return view
 
 
@@ -804,6 +864,7 @@ def claude_api_credit_legacy(record: dict[str, Any] | None) -> dict[str, Any] | 
         "remaining_percent": remaining_percent,
         "expires_at": min(expiries, default=None),
         "tranches": grants,
+        "next_expiring_tranche": summarize_next_expiring_tranche(grants),
         "auto_reload": None,
         "source": record.get("source"),
         # When the balance was actually read, and whether that read is fresh

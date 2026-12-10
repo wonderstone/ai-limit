@@ -76,6 +76,7 @@ from ai_limit.api_credits import (  # noqa: E402
     API_CREDIT_CONTRACT,
     claude_api_credit_legacy,
     live_api_credit_balances,
+    summarize_next_expiring_tranche,
 )
 from ai_limit.llm_api import has_llm_api_provider_config, live_llm_api_balances  # noqa: E402
 from ai_limit.google_flow import (  # noqa: E402
@@ -524,6 +525,19 @@ def _venice_payload(*, require_key: bool = False) -> dict[str, Any] | None:
         return {"provider": "venice", "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}
 
 
+def _runninghub_next_expiring_tranche(data: dict[str, Any]) -> dict[str, Any] | None:
+    batches = data.get("point_batches")
+    if isinstance(batches, list) and batches:
+        return summarize_next_expiring_tranche(batches)
+    exp = data.get("points_next_expiry")
+    rem = data.get("points_expiring_next")
+    if rem is None:
+        rem = data.get("remain_points")
+    if exp and rem is not None:
+        return summarize_next_expiring_tranche([{"remaining": rem, "expires_at": exp}])
+    return None
+
+
 def _runninghub_payload(*, require_key: bool = False) -> dict[str, Any] | None:
     if not has_runninghub_api_key() and not require_key:
         return None
@@ -542,6 +556,7 @@ def _runninghub_payload(*, require_key: bool = False) -> dict[str, Any] | None:
             "points_expiry_source": data.get("points_expiry_source"),
             "points_expiry_observed_at": data.get("points_expiry_observed_at"),
             "point_batches": data.get("point_batches"),
+            "next_expiring_tranche": _runninghub_next_expiring_tranche(data),
             "remain_points": data.get("remain_points"),
             "current_task_counts": data.get("current_task_counts"),
             "api_type": data.get("api_type"),
@@ -740,6 +755,33 @@ def _gemini_payload() -> dict[str, Any] | None:
         return {"provider": "gemini", "available": False, "observed_at": _utc_now(), "error": str(exc)}
 
 
+def _google_flow_next_expiring_tranche(data: dict[str, Any]) -> dict[str, Any] | None:
+    sub = data.get("subscription_credits")
+    if sub is None:
+        bal = data.get("balance_total")
+        top_up = data.get("top_up_credits") or 0
+        if (
+            not isinstance(bal, bool)
+            and isinstance(bal, (int, float))
+            and math.isfinite(bal)
+            and bal > 0
+            and not top_up
+        ):
+            rem: float | int = bal
+        else:
+            return None
+    elif isinstance(sub, bool) or not isinstance(sub, (int, float)) or not math.isfinite(sub) or sub <= 0:
+        return None
+    else:
+        rem = sub
+    reset_raw = data.get("reset_at") or data.get("reset_time")
+    if not reset_raw:
+        return None
+    return summarize_next_expiring_tranche([
+        {"remaining": rem, "granted": data.get("monthly_allowance"), "expires_at": reset_raw}
+    ])
+
+
 def _google_flow_widget_snapshot() -> dict[str, Any] | None:
     """Return the menu bar widget's Google Flow credits when fresh and error-free."""
     row = _widget_cache_provider("google_flow")
@@ -769,6 +811,7 @@ def _google_flow_widget_snapshot() -> dict[str, Any] | None:
         "daily_remaining": row.get("daily_remaining"),
         "reset_at": row.get("reset_at"),
         "reset_time": row.get("reset_time"),
+        "next_expiring_tranche": _google_flow_next_expiring_tranche(row),
         "cache": {
             "status": "widget-hit",
             "observed_at": row["observed_at"],
@@ -806,6 +849,7 @@ def _google_flow_payload(*, require_session: bool = False) -> dict[str, Any] | N
             "daily_remaining": data.get("daily_remaining"),
             "reset_at": data.get("reset_at"),
             "reset_time": data.get("reset_time"),
+            "next_expiring_tranche": _google_flow_next_expiring_tranche(data),
         }
     except (GoogleFlowAuthError, GoogleFlowError) as exc:
         err_text = str(exc).lower()
@@ -1062,6 +1106,10 @@ def _stale_fallback(name: str, reason: str, error_text: str) -> dict[str, Any] |
     ):
         return None
     result = copy.deepcopy(snapshot)
+    if name == "runninghub":
+        result["next_expiring_tranche"] = _runninghub_next_expiring_tranche(result)
+    elif name == "google_flow":
+        result["next_expiring_tranche"] = _google_flow_next_expiring_tranche(result)
     result["stale"] = True
     result["stale_reason"] = reason
     result["stale_error"] = error_text
@@ -1150,7 +1198,7 @@ _PROVIDER_HUMAN_ACTIONS: dict[str, str] = {
     "runninghub": "检查本机 RUNNINGHUB_API_KEY 配置",
 }
 _API_CREDIT_HUMAN_ACTIONS: dict[str, str] = {
-    "claude": "在 Chrome 打开 https://console.anthropic.com/settings/billing 刷新 Claude API 账单页",
+    "claude": "在 Chrome 打开 https://platform.claude.com/settings/billing 刷新 Claude API 账单页",
     "openai": "在 Chrome 打开 https://platform.openai.com/settings/organization/billing/overview 刷新 OpenAI API 账单页",
     "google": "在 Chrome 打开 https://me.developers.google.com/benefits 刷新 Google API 赠金页",
 }
