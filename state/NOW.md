@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-11 12:04 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-11 15:37 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.83（387）：在 0.3.82 Google Flow 被动 SSO + Mini api_credits Cookie Bridge 闭环（#19）基础上，新增 Codex 积分逐批到期读取与浮窗拆分展示（#20，经 2 轮独立生产复审 PASS，353 tests）——经 ChatGPT 只读接口拉取 `remaining_balance` 批次明细（含防解压炸弹上限与非致命降级），`providers.codex` 动态输出 `credits.batches` 与 `next_expiring_tranche`，浮窗按最早到期批次拆分展示并接入 48h 黄/24h 红提示与「需要注意」（看板 20/20 全部完成）。
+Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.84（388）：在 0.3.83 Codex 积分逐批到期与浮窗拆分展示（#20）基础上，完成 Google Flow 误报重新登录根因修复与全跳脱敏留证（#21，经 2 轮独立生产复审 PASS，354 tests）——仅真交互式登录页或 HTTP 401/403 判 Auth（缺 SNlM0e/非登录跳转归 upstream_error），补齐 Mac mini `except` 分支遇 TCC `cookie_access_denied` 的签名菜单栏桥接回退、连续 2 次 Auth 失败防抖及有界防符号链接 JSONL 失败留证（看板 21/21 全部完成）。
 
 ## 当前目标
 

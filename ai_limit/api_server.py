@@ -897,6 +897,30 @@ def _google_flow_widget_snapshot() -> dict[str, Any] | None:
     }
 
 
+_GOOGLE_FLOW_AUTH_STREAK_LOCK = threading.Lock()
+_GOOGLE_FLOW_AUTH_STREAK = 0
+_GOOGLE_FLOW_NEEDS_HUMAN_THRESHOLD = 2
+
+
+def _set_google_flow_auth_streak(reset: bool = False) -> int:
+    global _GOOGLE_FLOW_AUTH_STREAK
+    with _GOOGLE_FLOW_AUTH_STREAK_LOCK:
+        if reset:
+            _GOOGLE_FLOW_AUTH_STREAK = 0
+            return 0
+        _GOOGLE_FLOW_AUTH_STREAK += 1
+        return _GOOGLE_FLOW_AUTH_STREAK
+
+
+def _google_flow_failure_detail(exc: Exception) -> dict[str, Any]:
+    detail: dict[str, Any] = {}
+    for key in ("stage", "http_status", "redirect_host", "redirect_path", "redirect_chain", "missing_tokens"):
+        val = getattr(exc, key, None)
+        if val is not None and val != [] and val != "":
+            detail[key] = list(val) if isinstance(val, list) else val
+    return detail
+
+
 def _google_flow_payload(*, require_session: bool = False) -> dict[str, Any] | None:
     if not has_google_flow_cookies():
         if require_session:
@@ -918,7 +942,9 @@ def _google_flow_payload(*, require_session: bool = False) -> dict[str, Any] | N
         if denied_profiles:
             snapshot = _google_flow_widget_snapshot()
             if snapshot is not None and snapshot.get("browser_profile") in denied_profiles:
+                _set_google_flow_auth_streak(reset=True)
                 return snapshot
+        _set_google_flow_auth_streak(reset=True)
         return {
             "provider": "google_flow",
             "available": True,
@@ -940,9 +966,17 @@ def _google_flow_payload(*, require_session: bool = False) -> dict[str, Any] | N
         }
     except (GoogleFlowAuthError, GoogleFlowError) as exc:
         diag = getattr(exc, "profile_diagnostics", None)
-        diag_field = {"profile_diagnostics": diag} if isinstance(diag, list) else {}
+        diag_list = diag if isinstance(diag, list) else []
+        diag_field = {"profile_diagnostics": diag_list} if isinstance(diag, list) else {}
+        detail = _google_flow_failure_detail(exc)
+        detail_field = {"failure_detail": detail} if detail else {}
+        denied_profiles = {
+            item.get("profile")
+            for item in diag_list
+            if isinstance(item, dict) and item.get("status") == "skipped" and item.get("reason") == "cookie_access_denied"
+        }
         err_text = str(exc).lower()
-        local_access_err = bool(getattr(exc, "browser_key_unavailable", False)) or any(
+        local_access_err = bool(getattr(exc, "browser_key_unavailable", False)) or bool(denied_profiles) or any(
             m in err_text
             for m in (
                 "authorization denied",
@@ -956,6 +990,7 @@ def _google_flow_payload(*, require_session: bool = False) -> dict[str, Any] | N
         if local_access_err:
             snapshot = _google_flow_widget_snapshot()
             if snapshot is not None:
+                _set_google_flow_auth_streak(reset=True)
                 return snapshot
             return {
                 "provider": "google_flow",
@@ -963,9 +998,24 @@ def _google_flow_payload(*, require_session: bool = False) -> dict[str, Any] | N
                 "observed_at": _utc_now(),
                 "error_code": getattr(exc, "error_code", None) or "chrome_cookie_permission_denied",
                 **diag_field,
+                **detail_field,
                 **_jsonable_error(exc),
             }
-        return {"provider": "google_flow", "available": False, "observed_at": _utc_now(), **diag_field, **_jsonable_error(exc)}
+        err_code = getattr(exc, "error_code", None)
+        code_field = {"error_code": err_code} if err_code else {}
+        streak_field: dict[str, Any] = {}
+        if isinstance(exc, GoogleFlowAuthError):
+            streak_field["auth_failure_streak"] = _set_google_flow_auth_streak(reset=False)
+        return {
+            "provider": "google_flow",
+            "available": False,
+            "observed_at": _utc_now(),
+            **code_field,
+            **diag_field,
+            **detail_field,
+            **streak_field,
+            **_jsonable_error(exc),
+        }
     except Exception as exc:  # noqa: BLE001
         return {"provider": "google_flow", "available": False, "observed_at": _utc_now(), **_jsonable_error(exc)}
 
@@ -1428,7 +1478,15 @@ def _classify_error_class(payload: dict[str, Any]) -> str:
         "browser_key_unavailable",
         "grok_profile_unavailable",
         "gemini_cookie_unavailable",
-    } or any(
+    }:
+        return "permission_denied"
+    if error_code in {
+        "google_flow_tokens_missing",
+        "google_flow_unexpected_redirect",
+        "google_flow_rpc_redirect",
+    }:
+        return "upstream_error"
+    if any(
         m in err or m in error_code
         for m in (
             "authorization denied",
@@ -1499,7 +1557,11 @@ def _classify_error_class(payload: dict[str, Any]) -> str:
         )
     ):
         return "not_logged_in"
-    if any(
+    if error_code in {
+        "google_flow_tokens_missing",
+        "google_flow_unexpected_redirect",
+        "google_flow_rpc_redirect",
+    } or any(
         m in err
         for m in (
             "http 500",
@@ -1541,6 +1603,10 @@ def _annotate_provider_status(name: str, payload: dict[str, Any] | None) -> dict
     out["waiting_reset_buckets"] = []
     out["error_class"] = err_class
     needs_human = err_class in {"auth_expired", "not_logged_in", "permission_denied"}
+    if name == "google_flow" and err_class in {"auth_expired", "not_logged_in"}:
+        streak = out.get("auth_failure_streak")
+        if isinstance(streak, int) and not isinstance(streak, bool) and streak < _GOOGLE_FLOW_NEEDS_HUMAN_THRESHOLD:
+            needs_human = False
     out["needs_human"] = needs_human
     if err_class == "permission_denied":
         out["human_action"] = _PERMISSION_DENIED_ACTION
