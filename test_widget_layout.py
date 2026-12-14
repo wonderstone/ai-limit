@@ -774,6 +774,120 @@ class WidgetVersionAndDiagnosticsTests(unittest.TestCase):
         self.assertEqual(app._import_page_item.title, "Import copied website reading")
         self.assertIn(menubar.__build_version__, app._about_ver.title)
 
+    def test_gj_routing_single_source_loader_badges_strip_and_dashboard_wiring(self):
+        import json
+        import pathlib
+        import tempfile
+        import time
+
+        now_ts = time.time()
+        sample_state = {
+            "generated_ts": now_ts - 30.0,
+            "stale_after_sec": 900,
+            "resources": {
+                "primary_dev": "google",
+                "primary_dev_available": True,
+                "delegate_ranking": ["grok", "claude", "copilot"],
+                "self_budget": {
+                    "google": {"mode": "normal"},
+                    "grok": {"mode": "burn_more"},
+                    "claude": {"mode": "lean"},
+                    "codex": {"mode": "dispatch_only"},
+                },
+                "providers": [
+                    {"provider": "google", "remaining_percent": 78.0, "hours_to_reset": 133.3, "surplus_percent": 2.1, "pace_advice": "on_pace", "tier_label": "subscription_paid"},
+                    {"provider": "gemini", "remaining_percent": 94.0, "hours_to_reset": 64.7, "surplus_percent": 65.7, "pace_advice": "burn_first", "tier_label": "subscription_paid"},
+                    {"provider": "claude", "remaining_percent": 25.0, "hours_to_reset": 48.5, "surplus_percent": 8.0, "pace_advice": "burn_first", "tier_label": "subscription_paid"},
+                    {"provider": "codex", "remaining_percent": 0.0, "hours_to_reset": 115.5, "surplus_percent": -63.5, "pace_advice": "conserve", "tier_label": "subscription_paid"},
+                    {"provider": "grok", "remaining_percent": 21.0, "hours_to_reset": 37.4, "surplus_percent": 11.7, "pace_advice": "burn_first", "tier_label": "subscription_paid"},
+                    {"provider": "copilot", "remaining_percent": 97.0, "hours_to_reset": 423.5, "surplus_percent": -3.0, "pace_advice": "on_pace", "tier_label": "subscription_free_limited"},
+                    {"provider": "runninghub", "remaining_percent": None, "hours_to_reset": None, "surplus_percent": None, "pace_advice": "unknown", "tier_label": "metered_credits"},
+                    {"provider": "google_flow", "remaining_percent": None, "hours_to_reset": None, "surplus_percent": None, "pace_advice": "unknown", "tier_label": "metered_credits"},
+                ],
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = pathlib.Path(tmp_dir)
+            state_file = tmp_path / "state.json"
+            state_file.write_text(json.dumps(sample_state), encoding="utf-8")
+
+            # 1. Fresh state loads cleanly; stale, missing, symlink, and oversized return None
+            routing = menubar._load_gj_routing_state(state_file, now_ts=now_ts)
+            self.assertIsNotNone(routing)
+            self.assertIsNone(menubar._load_gj_routing_state(state_file, now_ts=now_ts + 2000))
+            self.assertIsNone(menubar._load_gj_routing_state(tmp_path / "missing.json", now_ts=now_ts))
+
+            sym = tmp_path / "sym.json"
+            sym.symlink_to(state_file)
+            self.assertIsNone(menubar._load_gj_routing_state(sym, now_ts=now_ts))
+
+            big = tmp_path / "big.json"
+            big.write_bytes(b" " * (menubar._GJ_OPS_STATE_MAX_BYTES + 16))
+            self.assertIsNone(menubar._load_gj_routing_state(big, now_ts=now_ts))
+
+        # 2. Badge formatting & colors: periodic pools vs metered credits (no forced surplus%)
+        self.assertEqual(menubar._gj_provider_badge("google", routing, "zh"), ("主力 · +2.1% · 133h", "#86efac"))
+        self.assertEqual(menubar._gj_provider_badge("gemini", routing, "zh"), ("+65.7% · 65h", "#86efac"))
+        self.assertEqual(menubar._gj_provider_badge("claude", routing, "zh"), ("委派#2·省用 · +8.0% · 48h", "#fbbf24"))
+        self.assertEqual(menubar._gj_provider_badge("codex", routing, "zh"), ("禁派 · -63.5% · 116h", "#fca5a5"))
+        self.assertEqual(menubar._gj_provider_badge("grok", routing, "zh"), ("委派#1 · +11.7% · 37h", "#86efac"))
+        self.assertEqual(menubar._gj_provider_badge("runninghub", routing, "zh"), ("按量积分", "#a1a1aa"))
+        self.assertEqual(menubar._gj_provider_badge("google_flow", routing, "en"), ("Metered", "#a1a1aa"))
+
+        strip = menubar._gj_routing_summary_strip(routing, "zh")
+        self.assertIn("⚡ 主力 Google (+2.1%)", strip)
+        self.assertIn("委派 Grok (+11.7%) > Claude (+8.0%)", strip)
+        self.assertIn("禁派 Codex (-63.5%)", strip)
+
+        # 3. Full dashboard wiring: top strip + card/subsection/section badges rendered with 0px card growth
+        app = menubar.AiLimitApp.__new__(menubar.AiLimitApp)
+        app._state = {"lang": "zh", "global": "7d", "services": list(menubar._SERVICES), "widget": True}
+        app._widget_panel = _Panel(width=760, height=900)
+        app._widget_content = mock.MagicMock()
+        app._claude = {"7d_left": 25, "7d_reset": None}
+        app._codex = {"buckets": [{"display_name": "Weekly", "remaining_percent": 0}]}
+        app._google = {"buckets": [{"display_name": "Gemini · Weekly", "remaining_percent": 78}]}
+        app._gemini = {"subscription_status": "active", "available": True, "buckets": [{"display_name": "每周限额", "remaining_percent": 94}]}
+        app._google_flow = {"balance_total": 5726, "subscription_credits": 5726, "reset_at": "2099-12-25T19:29:23Z"}
+        app._grok = {"left": 21, "window": "weekly"}
+        app._copilot = {"subscription_status": "free", "buckets": [{"display_name": "Chat", "remaining_percent": 97}]}
+        app._runninghub = {"remain_points": 19000, "primary": {"balance": 4.35, "currency": "USD"}}
+        app._deepseek = app._venice = app._cloudflare = app._api_credits_v1 = None
+
+        app._gj_routing = None
+        rows_without = app._widget_detail_rows()
+        _, heights_without = app._widget_detail_columns(rows_without, 2, 340)
+
+        app._gj_routing = routing
+        rows_with = app._widget_detail_rows()
+        blocks_with, heights_with = app._widget_detail_columns(rows_with, 2, 340)
+        # Card heights MUST NOT increase (0px per card!)
+        self.assertEqual(heights_with, heights_without)
+
+        # Verify badges reached real rendered labels in _render_widget_dashboard
+        rendered_labels = []
+        with mock.patch.object(app, "_widget_add_label", lambda text, *a, **k: rendered_labels.append(text)), \
+                mock.patch.object(app, "_widget_add_box"), \
+                mock.patch.object(app, "_widget_add_ring"), \
+                mock.patch.object(app, "_widget_add_symbol"), \
+                mock.patch.object(app, "_clear_widget_content"), \
+                mock.patch.object(app, "_widget_resize_panel"), \
+                mock.patch.object(app, "_widget_keep_top_visible"):
+            app._render_widget_dashboard()
+
+        self.assertIn(strip, rendered_labels)
+        self.assertIn("主力 · +2.1% · 133h", rendered_labels)
+        self.assertIn("+65.7% · 65h", rendered_labels)
+        self.assertIn("委派#2·省用 · +8.0% · 48h", rendered_labels)
+        self.assertIn("禁派 · -63.5% · 116h", rendered_labels)
+        self.assertIn("委派#1 · +11.7% · 37h", rendered_labels)
+        self.assertIn("按量积分", rendered_labels)
+
+        # 4. Stale _gj_routing is dropped automatically on render
+        app._gj_routing = {**routing, "generated_ts": now_ts - 5000.0}
+        self.assertIsNone(app._active_gj_routing())
+
 
 if __name__ == "__main__":
     unittest.main()

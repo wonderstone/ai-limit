@@ -1,0 +1,5 @@
+{"at": "2026-12-14T21:38:39+13:00", "card": "22", "stage": "open", "who": "controller"}
+{"at": "2026-12-14T21:38:39+13:00", "card": "22", "holder": "air-antigravity-ai-limit", "stage": "implement", "vendor": "google", "who": "controller"}
+{"at": "2026-12-14T21:45:35+13:00", "card": "22", "holder": "air-antigravity-ai-limit", "stage": "review", "vendor": "google", "who": "controller"}
+{"at": "2026-12-14T21:49:31+13:00", "card": "22", "holder": "air-antigravity-ai-limit", "stage": "review", "vendor": "google", "verdict": "pass", "who": "controller"}
+{"at": "2026-12-14T21:49:31+13:00", "card": "22", "stage": "done", "who": "controller"}

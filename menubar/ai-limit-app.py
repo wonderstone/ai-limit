@@ -9,10 +9,12 @@ import json
 import math
 import os
 import pathlib
+import stat
 import subprocess
 import sys
 import concurrent.futures
 import threading
+import time
 import webbrowser
 import atexit
 
@@ -1692,6 +1694,242 @@ def _grok_credit_text(data):
     return f"${cents / 100:,.2f}"
 
 
+_GJ_OPS_STATE_PATH = pathlib.Path.home() / ".global-jade" / "ops-console" / "state.json"
+_GJ_OPS_STATE_MAX_BYTES = 512 * 1024
+_GJ_PROVIDER_DISPLAY_NAMES = {
+    "google": "Google",
+    "gemini": "Gemini",
+    "claude": "Claude",
+    "codex": "Codex",
+    "grok": "Grok",
+    "copilot": "Copilot",
+    "runninghub": "RunningHub",
+    "google_flow": "Flow",
+}
+
+
+def _gj_finite_float(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _gj_routing_is_fresh(routing, now_ts=None):
+    if not isinstance(routing, dict):
+        return False
+    gen_ts = _gj_finite_float(routing.get("generated_ts"))
+    stale_after = _gj_finite_float(routing.get("stale_after_sec"))
+    if gen_ts is None or stale_after is None:
+        return False
+    now = time.time() if now_ts is None else _gj_finite_float(now_ts)
+    if now is None:
+        return False
+    age = now - gen_ts
+    return -60.0 <= age <= stale_after
+
+
+def _load_gj_routing_state(path=None, *, now_ts=None):
+    """Read-only, freshness-gated single-source loader for Global Jade ops-console routing.
+
+    Presentation layer only (never called by ai_limit/api_server.py to avoid circular
+    dependency). Returns None cleanly when missing, symlinked, oversized, invalid, or stale.
+    """
+    target = pathlib.Path(path) if path is not None else _GJ_OPS_STATE_PATH
+    try:
+        if target.parent.is_symlink() or target.is_symlink():
+            return None
+        fd = os.open(str(target), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _GJ_OPS_STATE_MAX_BYTES:
+            return None
+        chunks = []
+        remaining = _GJ_OPS_STATE_MAX_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(raw) > _GJ_OPS_STATE_MAX_BYTES:
+        return None
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    gen_ts = _gj_finite_float(payload.get("generated_ts"))
+    if gen_ts is None and isinstance(payload.get("generated_at"), str):
+        try:
+            dt_obj = datetime.datetime.fromisoformat(payload["generated_at"].replace("Z", "+00:00"))
+            if dt_obj.tzinfo is not None:
+                gen_ts = dt_obj.timestamp()
+        except ValueError:
+            gen_ts = None
+    stale_after = _gj_finite_float(payload.get("stale_after_sec"))
+    stale_after = 900.0 if stale_after is None else max(60.0, min(7200.0, stale_after))
+    resources = payload.get("resources")
+    if not isinstance(resources, dict):
+        return None
+    raw_providers = resources.get("providers")
+    if not isinstance(raw_providers, list):
+        return None
+    providers_map = {}
+    for row in raw_providers[:64]:
+        if not isinstance(row, dict):
+            continue
+        key = row.get("provider")
+        if not isinstance(key, str) or not key.strip():
+            continue
+        key = key.strip().lower()
+        providers_map[key] = {
+            "remaining_percent": _gj_finite_float(row.get("remaining_percent")),
+            "hours_to_reset": _gj_finite_float(row.get("hours_to_reset")),
+            "surplus_percent": _gj_finite_float(row.get("surplus_percent")),
+            "pace_advice": str(row.get("pace_advice") or "").strip().lower() or None,
+            "tier_label": str(row.get("tier_label") or "").strip().lower() or None,
+        }
+    raw_sb = resources.get("self_budget")
+    self_budget = {}
+    if isinstance(raw_sb, dict):
+        for key, item in raw_sb.items():
+            if not isinstance(key, str) or not isinstance(item, dict):
+                continue
+            mode = str(item.get("mode") or "").strip().lower() or None
+            self_budget[key.strip().lower()] = {
+                "mode": mode,
+                "burn_rate_pct_per_h": _gj_finite_float(item.get("burn_rate_pct_per_h")),
+                "projected_exhaust_h": _gj_finite_float(item.get("projected_exhaust_h")),
+            }
+    raw_primary = resources.get("primary_dev")
+    primary_dev = raw_primary.strip().lower() if isinstance(raw_primary, str) and raw_primary.strip() else None
+    raw_delegates = resources.get("delegate_ranking")
+    delegate_ranking = [
+        item.strip().lower()
+        for item in (raw_delegates if isinstance(raw_delegates, list) else [])[:16]
+        if isinstance(item, str) and item.strip()
+    ]
+    routing = {
+        "generated_ts": gen_ts,
+        "stale_after_sec": stale_after,
+        "primary_dev": primary_dev,
+        "primary_dev_available": bool(resources.get("primary_dev_available", True)),
+        "delegate_ranking": delegate_ranking,
+        "self_budget": self_budget,
+        "providers": providers_map,
+    }
+    return routing if _gj_routing_is_fresh(routing, now_ts=now_ts) else None
+
+
+def _gj_fmt_reset_hours(hours):
+    val = _gj_finite_float(hours)
+    if val is None or val < 0:
+        return None
+    if val < 10.0:
+        return f"{val:.1f}h"
+    return f"{int(round(val))}h"
+
+
+def _gj_provider_role(provider, routing, lang="zh"):
+    if not isinstance(routing, dict):
+        return None, None
+    key = str(provider or "").strip().lower()
+    mode = ((routing.get("self_budget") or {}).get(key) or {}).get("mode")
+    if mode == "dispatch_only":
+        return _tr(lang, "禁派", "Blocked"), "red"
+    if key == routing.get("primary_dev") and routing.get("primary_dev_available", True):
+        if mode == "lean":
+            return _tr(lang, "主力·省用", "Primary·Lean"), "yellow"
+        return _tr(lang, "主力", "Primary"), "green"
+    delegates = routing.get("delegate_ranking") or []
+    if key in delegates:
+        rank = delegates.index(key) + 1
+        if mode == "lean":
+            return _tr(lang, f"委派#{rank}·省用", f"Del#{rank}·Lean"), "yellow"
+        return _tr(lang, f"委派#{rank}", f"Del#{rank}"), ("green" if rank <= 2 else "neutral")
+    if mode == "lean":
+        return _tr(lang, "省着用", "Lean"), "yellow"
+    return None, None
+
+
+def _gj_provider_badge(provider, routing, lang="zh"):
+    """Return `(badge_text, hex_color)` from Global Jade single-source state, or None."""
+    if not isinstance(routing, dict):
+        return None
+    key = str(provider or "").strip().lower()
+    prov = (routing.get("providers") or {}).get(key)
+    if not isinstance(prov, dict):
+        return None
+    surplus = _gj_finite_float(prov.get("surplus_percent"))
+    tier_label = prov.get("tier_label")
+    if tier_label == "metered_credits" or (key in {"runninghub", "google_flow"} and surplus is None):
+        return _tr(lang, "按量积分", "Metered"), "#a1a1aa"
+    if surplus is None:
+        return None
+    role_text, role_tone = _gj_provider_role(key, routing, lang)
+    reset_text = _gj_fmt_reset_hours(prov.get("hours_to_reset"))
+    parts = [p for p in (role_text, f"{surplus:+.1f}%", reset_text) if p]
+    text = " · ".join(parts)
+    advice = prov.get("pace_advice")
+    if role_tone == "red" or surplus <= -15.0:
+        color = "#fca5a5"
+    elif role_tone == "yellow" or surplus < 0.0:
+        color = "#fbbf24"
+    elif role_tone == "green" or surplus >= 5.0 or advice == "burn_first":
+        color = "#86efac"
+    else:
+        color = "#a1a1aa"
+    return text, color
+
+
+def _gj_routing_summary_strip(routing, lang="zh"):
+    """Build one compact top routing strip mirroring 18790, or None when unavailable."""
+    if not isinstance(routing, dict):
+        return None
+    providers_map = routing.get("providers") or {}
+    self_budget = routing.get("self_budget") or {}
+
+    def _entry(key):
+        label = _GJ_PROVIDER_DISPLAY_NAMES.get(key, key.capitalize())
+        prov = providers_map.get(key) or {}
+        surplus = _gj_finite_float(prov.get("surplus_percent"))
+        rem = _gj_finite_float(prov.get("remaining_percent"))
+        if surplus is not None:
+            return f"{label} ({surplus:+.1f}%)"
+        if rem is not None:
+            return f"{label} ({rem:.0f}%)"
+        return label
+
+    segments = []
+    primary = routing.get("primary_dev")
+    if primary and routing.get("primary_dev_available", True):
+        segments.append(f"{_tr(lang, '主力', 'Primary')} {_entry(primary)}")
+    delegates = [k for k in (routing.get("delegate_ranking") or []) if k != primary][:3]
+    if delegates:
+        segments.append(f"{_tr(lang, '委派', 'Delegate')} {' > '.join(_entry(k) for k in delegates)}")
+    blocked = [
+        k for k, info in self_budget.items()
+        if isinstance(info, dict) and info.get("mode") == "dispatch_only" and k in providers_map
+    ]
+    if blocked:
+        segments.append(f"{_tr(lang, '禁派', 'Blocked')} {', '.join(_entry(k) for k in blocked[:2])}")
+    if not segments:
+        return None
+    return "⚡ " + "  ·  ".join(segments)
+
+
 def _compact_widget_quota_name(value):
     """Shorten provider-owned quota labels without losing their window."""
     text = str(value or "limit").strip()
@@ -1737,6 +1975,7 @@ class AiLimitApp(rumps.App):
         self._google_flow = None
         self._copilot = None
         self._grok = None
+        self._gj_routing = _load_gj_routing_state()
         self._widget_panel = None
         self._widget_content = None
         self._widget_last_layout_size = None
@@ -2207,6 +2446,7 @@ class AiLimitApp(rumps.App):
         if force_api_refresh:
             from ai_limit.page_refresh import refresh
             site_results = refresh(["openai"] + (["grok"] if "grok" in services else []))
+        self._gj_routing = _load_gj_routing_state()
         jobs = {"api_credits_v1": lambda: _fetch_api_credit_balances(force=force_api_refresh)}
         for name, fetch in (
             ("claude", _fetch_claude), ("codex", _fetch_codex), ("deepseek", _fetch_deepseek),
@@ -2784,10 +3024,18 @@ class AiLimitApp(rumps.App):
     _WIDGET_BLOCK_GAP = 14
     _WIDGET_WIDE_VALUE_WIDTH = 110
 
-    def _widget_header_height(self, content_w, credit_summary):
+    _WIDGET_ROUTING_STRIP_ADVANCE = 28
+
+    def _active_gj_routing(self):
+        routing = getattr(self, "_gj_routing", None)
+        return routing if _gj_routing_is_fresh(routing) else None
+
+    def _widget_header_height(self, content_w, credit_summary, routing_strip=None):
         if content_w < 470:
-            return 66 if credit_summary else 48
-        return 58 if credit_summary else self._WIDGET_HEADER_ADVANCE
+            base = 66 if credit_summary else 48
+        else:
+            base = 58 if credit_summary else self._WIDGET_HEADER_ADVANCE
+        return base + (self._WIDGET_ROUTING_STRIP_ADVANCE if routing_strip else 0)
 
     @staticmethod
     def _widget_metadata_text_height(value, detail_width):
@@ -2856,10 +3104,19 @@ class AiLimitApp(rumps.App):
                 continue
             if family not in families:
                 header = block[0]
-                grouped = [{"type": "provider", "name": header["family_label"],
-                            "family": family, "color": header["color"]}]
+                grouped = [{
+                    "type": "provider",
+                    "name": header["family_label"],
+                    "family": family,
+                    "color": header["color"],
+                    **({"badge": header["family_badge"], "badge_color": header["family_badge_color"]}
+                       if header.get("family_badge") else {}),
+                }]
                 families[family] = {"block": grouped, "parts": []}
                 result.append(grouped)
+            elif block[0].get("family_badge") and not families[family]["block"][0].get("badge"):
+                families[family]["block"][0]["badge"] = block[0]["family_badge"]
+                families[family]["block"][0]["badge_color"] = block[0]["family_badge_color"]
             families[family]["parts"].append(block)
         for family in families.values():
             for part in sorted(family["parts"], key=lambda rows: rows[0].get("subsection_order", 0)):
@@ -3052,7 +3309,8 @@ class AiLimitApp(rumps.App):
         detail_w = max(1, int((content_w - margin * 2 - detail_gap * (columns - 1)) / columns))
         card_h = self._WIDGET_CARD_HEIGHT
         card_rows = 0
-        header_height = self._widget_header_height(content_w, credit_summary)
+        routing_strip = _gj_routing_summary_strip(self._active_gj_routing(), lang)
+        header_height = self._widget_header_height(content_w, credit_summary, routing_strip)
         natural_height = self._widget_layout_height(
             card_rows,
             card_h,
@@ -3137,6 +3395,20 @@ class AiLimitApp(rumps.App):
                     color="#c4c4ca",
                     align="right",
                 )
+        if routing_strip:
+            strip_top = top + header_height - self._WIDGET_ROUTING_STRIP_ADVANCE
+            strip_y = y(strip_top, 22)
+            self._widget_add_box(margin, strip_y, inner_w, 22, "#1c2430", radius=7, border="#2e3b4e")
+            self._widget_add_label(
+                routing_strip,
+                margin + 9,
+                strip_y + 3,
+                max(60, inner_w - 18),
+                16,
+                size=10,
+                weight="medium",
+                color="#cbd5e1",
+            )
         top += header_height
 
         top += self._WIDGET_DETAIL_HEADING_ADVANCE
@@ -3164,21 +3436,47 @@ class AiLimitApp(rumps.App):
                 for item in block:
                     if item.get("type") == "provider":
                         cy = y(block_top, 24)
-                        self._widget_add_label(item["name"], name_x, cy + 3, row_width - 8, 20,
-                                               size=14, weight="bold", color=item["color"])
+                        if item.get("badge"):
+                            title_w = min(92, max(60, int(row_width * 0.34)))
+                            badge_x = name_x + title_w + 4
+                            badge_w = max(60, row_x + row_width - badge_x - 2)
+                            self._widget_add_label(item["name"], name_x, cy + 3, title_w, 20,
+                                                   size=14, weight="bold", color=item["color"])
+                            self._widget_add_label(item["badge"], badge_x, cy + 5, badge_w, 16,
+                                                   size=10, weight="medium", color=item.get("badge_color") or "#a1a1aa", align="right")
+                        else:
+                            self._widget_add_label(item["name"], name_x, cy + 3, row_width - 8, 20,
+                                                   size=14, weight="bold", color=item["color"])
                     elif item.get("type") == "subsection":
                         cy = y(block_top, 20)
                         if item.get("subsection_order", 0) > 0:
                             self._widget_add_box(name_x, cy + 20, row_width - 8, 1, "#3a3a40", radius=0)
                         label = f"{item['name']} · {item['note']}" if item.get("note") else item["name"]
-                        self._widget_add_label(label, name_x, cy + 2, row_width - 8, 16,
-                                               size=10, weight="medium", color="#a1a1aa")
+                        if item.get("badge"):
+                            sub_w = min(116, max(68, int(row_width * 0.42)))
+                            badge_x = name_x + sub_w + 4
+                            badge_w = max(60, row_x + row_width - badge_x - 2)
+                            self._widget_add_label(label, name_x, cy + 2, sub_w, 16,
+                                                   size=10, weight="medium", color="#a1a1aa")
+                            self._widget_add_label(item["badge"], badge_x, cy + 2, badge_w, 16,
+                                                   size=10, weight="medium", color=item.get("badge_color") or "#a1a1aa", align="right")
+                        else:
+                            self._widget_add_label(label, name_x, cy + 2, row_width - 8, 16,
+                                                   size=10, weight="medium", color="#a1a1aa")
                     elif item.get("type") == "section":
                         cy = y(block_top, 20)
                         label = f"{item['name']} · {item['note']}" if item.get("note") else item["name"]
-                        label_w = max(150, row_x + row_width - name_x - 8) if str(item.get("name", "")).startswith("API credits") else 150
-                        self._widget_add_label(label, name_x, cy + 2, label_w, 16, size=12, weight="bold", color=item["color"])
-                        self._widget_add_box(ring_x, cy + 8, max(30, row_x + row_width - ring_x), 1, "#323238", radius=0)
+                        if item.get("badge"):
+                            sec_w = min(124, max(72, int(row_width * 0.44)))
+                            badge_x = name_x + sec_w + 4
+                            badge_w = max(60, row_x + row_width - badge_x - 2)
+                            self._widget_add_label(label, name_x, cy + 2, sec_w, 16, size=12, weight="bold", color=item["color"])
+                            self._widget_add_label(item["badge"], badge_x, cy + 2, badge_w, 16,
+                                                   size=10, weight="medium", color=item.get("badge_color") or "#a1a1aa", align="right")
+                        else:
+                            label_w = max(150, row_x + row_width - name_x - 8) if str(item.get("name", "")).startswith("API credits") else 150
+                            self._widget_add_label(label, name_x, cy + 2, label_w, 16, size=12, weight="bold", color=item["color"])
+                            self._widget_add_box(ring_x, cy + 8, max(30, row_x + row_width - ring_x), 1, "#323238", radius=0)
                     elif item.get("kind") == "freshness":
                         row_h = self._widget_detail_row_height(item, row_width)
                         cy = y(block_top, row_h)
@@ -3763,11 +4061,22 @@ class AiLimitApp(rumps.App):
 
         stale_section = [False]
 
-        def section(name, color, data=None, *, family=None, subsection=None, order=0, stale=False):
+        gj_routing = self._active_gj_routing()
+
+        def section(name, color, data=None, *, family=None, subsection=None, order=0, stale=False,
+                    badge_provider=None, family_badge_provider=None):
             row = {"type": "section", "name": name, "color": color}
             if family:
                 row.update(family=family, family_label={"claude": "Claude", "openai": "OpenAI", "google": "Google"}[family],
                            subsection_label=subsection, subsection_order=order)
+            if badge_provider and gj_routing:
+                badge = _gj_provider_badge(badge_provider, gj_routing, lang)
+                if badge:
+                    row["badge"], row["badge_color"] = badge
+            if family_badge_provider and gj_routing:
+                fbadge = _gj_provider_badge(family_badge_provider, gj_routing, lang)
+                if fbadge:
+                    row["family_badge"], row["family_badge_color"] = fbadge
             note = _stale_note(data, lang)
             if note:
                 row["note"] = _tr(lang, "旧数据", "Stale")
@@ -3818,7 +4127,8 @@ class AiLimitApp(rumps.App):
 
         if "claude" in services and self._claude and not self._claude.get("error"):
             section("Claude", "#c4b5fd", self._claude, family="claude",
-                    subsection=_tr(lang, "订阅与云端额度", "Subscription & cloud"))
+                    subsection=_tr(lang, "订阅与云端额度", "Subscription & cloud"),
+                    family_badge_provider="claude")
             append("weekly", self._claude.get("7d_left"), reset=self._claude.get("7d_reset"))
             for item in self._claude.get("weekly_models") or []:
                 append(f"{item['model']} weekly", item.get("remaining_percent"), reset=item.get("reset_time"))
@@ -3941,7 +4251,8 @@ class AiLimitApp(rumps.App):
             entries = self._widget_codex_entries()
             if entries:
                 section("CodeX", "#93c5fd", family="openai",
-                        subsection=_tr(lang, "Codex 用量与积分", "Codex usage & credits"))
+                        subsection=_tr(lang, "Codex 用量与积分", "Codex usage & credits"),
+                        family_badge_provider="codex")
                 for item in entries:
                     append(item["name"], item["pct"], item.get("disabled", False), reset=item.get("reset"), unknown=item.get("unknown", False))
                 for row_name, row_val, row_color, row_urgency in _codex_credit_rows(self._codex or {}, lang):
@@ -3981,7 +4292,7 @@ class AiLimitApp(rumps.App):
                 "#fbbf24",
             )
         if "runninghub" in services and self._runninghub and not self._runninghub.get("error"):
-            section("RunningHub", "#c4b5fd", self._runninghub)
+            section("RunningHub", "#c4b5fd", self._runninghub, badge_provider="runninghub")
             # Since the 2026-11 membership upgrade, points pay for platform
             # tasks and the wallet pays for enterprise API calls. The legacy
             # remainCoins number is not shown on the account pages, so not here.
@@ -4043,20 +4354,20 @@ class AiLimitApp(rumps.App):
         if "google" in services:
             entries = self._widget_google_entries()
             if entries:
-                section("Antigravity", "#86efac", family="google", subsection="Antigravity")
+                section("Antigravity", "#86efac", family="google", subsection="Antigravity", badge_provider="google")
                 for item in entries:
                     append(item["name"], item["pct"], item.get("disabled", False), reset=item.get("reset"), unknown=item.get("unknown", False))
             elif (self._google or {}).get("error"):
-                section("Antigravity", "#86efac", family="google", subsection="Antigravity")
+                section("Antigravity", "#86efac", family="google", subsection="Antigravity", badge_provider="google")
                 append_metadata(_tr(lang, "读取状态", "Read status"), _tr(lang, "额度暂时不可用", "Quota unavailable"), "#fbbf24")
         if "gemini" in services:
             entries = self._widget_gemini_entries()
             if entries:
-                section("Gemini App", "#86efac", self._gemini, family="google", subsection="Gemini App", order=1)
+                section("Gemini App", "#86efac", self._gemini, family="google", subsection="Gemini App", order=1, badge_provider="gemini")
                 for item in entries:
                     append(item["name"], item["pct"], item.get("disabled", False), reset=item.get("reset"))
             elif (self._gemini or {}).get("error"):
-                section("Gemini App", "#86efac", self._gemini, family="google", subsection="Gemini App", order=1)
+                section("Gemini App", "#86efac", self._gemini, family="google", subsection="Gemini App", order=1, badge_provider="gemini")
                 append_metadata(
                     _tr(lang, "读取状态", "Read status"),
                     _gemini_error_label(self._gemini, lang),
@@ -4067,7 +4378,7 @@ class AiLimitApp(rumps.App):
             balance_total = flow.get("balance_total")
             valid_balance = isinstance(balance_total, int) and not isinstance(balance_total, bool) and balance_total >= 0
             if flow and not flow.get("error") and valid_balance:
-                section("Google Flow", "#86efac", flow, family="google", subsection="Google Flow", order=3)
+                section("Google Flow", "#86efac", flow, family="google", subsection="Google Flow", order=3, badge_provider="google_flow")
                 sub_credits = flow.get("subscription_credits")
                 flow_exp = flow.get("reset_at") or flow.get("reset_time")
                 if sub_credits is None:
@@ -4127,12 +4438,12 @@ class AiLimitApp(rumps.App):
         if "copilot" in services:
             entries = self._widget_copilot_entries()
             if entries:
-                section("Copilot Free" if (self._copilot or {}).get("subscription_status") == "free" else "Copilot", "#5eead4")
+                section("Copilot Free" if (self._copilot or {}).get("subscription_status") == "free" else "Copilot", "#5eead4", badge_provider="copilot")
                 for item in entries:
                     append(item["name"], item["pct"], item.get("disabled", False), reset=item.get("reset"), unknown=item.get("unknown", False))
         if "grok" in services and self._grok and not self._grok.get("error"):
             data = self._grok
-            section("Grok", "#d4d4d8", data)
+            section("Grok", "#d4d4d8", data, badge_provider="grok")
             append(
                 "Grok / Monthly" if data.get("window") == "monthly" else "Grok / Weekly",
                 data.get("left"),

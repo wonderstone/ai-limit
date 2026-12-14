@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-11 15:37 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-14 21:50 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.84（388）：在 0.3.83 Codex 积分逐批到期与浮窗拆分展示（#20）基础上，完成 Google Flow 误报重新登录根因修复与全跳脱敏留证（#21，经 2 轮独立生产复审 PASS，354 tests）——仅真交互式登录页或 HTTP 401/403 判 Auth（缺 SNlM0e/非登录跳转归 upstream_error），补齐 Mac mini `except` 分支遇 TCC `cookie_access_denied` 的签名菜单栏桥接回退、连续 2 次 Auth 失败防抖及有界防符号链接 JSONL 失败留证（看板 21/21 全部完成）。
+Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.85（389）：在 0.3.84 Google Flow 错误分类与脱敏留证（#21）基础上，完成浮窗单源回显 Global Jade 路由速览条与卡片结余角标（#22，经首轮独立生产复审 PASS，355 tests）——仅菜单栏 UI 层只读鲜活读取 ops-console `state.json`（`/v1/quota` 严守零环形依赖，缺失/过期优雅省略），顶部新增 1 行路由速览条（+28px），各卡片/子标题右侧挂载结余与角色角标（0px 卡片增高，Google 组合卡分开挂 Antigravity/Gemini/Flow，RunningHub 标按量积分；看板 22/22 全部完成）。
 
 ## 当前目标
 
