@@ -4354,11 +4354,11 @@ class AiLimitApp(rumps.App):
         if "google" in services:
             entries = self._widget_google_entries()
             if entries:
-                section("Antigravity", "#86efac", family="google", subsection="Antigravity", badge_provider="google")
+                section("Antigravity", "#86efac", family="google", subsection="Antigravity", family_badge_provider="google")
                 for item in entries:
                     append(item["name"], item["pct"], item.get("disabled", False), reset=item.get("reset"), unknown=item.get("unknown", False))
             elif (self._google or {}).get("error"):
-                section("Antigravity", "#86efac", family="google", subsection="Antigravity", badge_provider="google")
+                section("Antigravity", "#86efac", family="google", subsection="Antigravity", family_badge_provider="google")
                 append_metadata(_tr(lang, "读取状态", "Read status"), _tr(lang, "额度暂时不可用", "Quota unavailable"), "#fbbf24")
         if "gemini" in services:
             entries = self._widget_gemini_entries()

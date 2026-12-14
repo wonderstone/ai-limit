@@ -864,6 +864,17 @@ class WidgetVersionAndDiagnosticsTests(unittest.TestCase):
         blocks_with, heights_with = app._widget_detail_columns(rows_with, 2, 340)
         # Card heights MUST NOT increase (0px per card!)
         self.assertEqual(heights_with, heights_without)
+        # Google badge sits on the Google card header (aligned with Claude/OpenAI),
+        # while Antigravity stays plain and Gemini App / Google Flow stay on their subheaders.
+        google_block = next(b for col in blocks_with for b in col if b and b[0].get("family") == "google")
+        self.assertEqual(google_block[0].get("type"), "provider")
+        self.assertEqual(google_block[0].get("badge"), "主力 · +2.1% · 133h")
+        antigravity_sub = next(r for r in google_block if r.get("type") == "subsection" and r.get("name") == "Antigravity")
+        self.assertNotIn("badge", antigravity_sub)
+        gemini_sub = next(r for r in google_block if r.get("type") == "subsection" and r.get("name") == "Gemini App")
+        self.assertEqual(gemini_sub.get("badge"), "+65.7% · 65h")
+        flow_sub = next(r for r in google_block if r.get("type") == "subsection" and r.get("name") == "Google Flow")
+        self.assertEqual(flow_sub.get("badge"), "按量积分")
 
         # Verify badges reached real rendered labels in _render_widget_dashboard
         rendered_labels = []
