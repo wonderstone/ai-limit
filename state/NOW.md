@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-14 22:06 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-15 21:53 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.86（390）：完成浮窗单源回显 Global Jade 路由速览条与卡片结余角标（#22，355 tests），并在 0.3.86 将 Google 主编码池角标提至 `Google` 卡片大标题右侧与 `Claude`、`OpenAI` 完全齐平，`Antigravity` 子标题恢复干净灰色，`Gemini App` 与 `Google Flow` 继续挂各自子标题右侧（`/v1/quota` 严守零环形依赖；看板 22/22 全部完成）。
+Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.87（391）：完成浮窗单源回显 Global Jade 路由速览条与卡片结余角标（#22，355 tests），并在 0.3.87 同步读取 `resources.primary_dev_mode`——`auto` 模式下顶部显示 `主力 auto→<vendor>`、卡片大标题角标显示 `自动主力`（`Auto Primary`），`pinned` 保持原样，与 18790 与钩子 100% 一致（`/v1/quota` 严守零环形依赖；看板 22/22 全部完成）。
 
 ## 当前目标
 

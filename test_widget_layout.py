@@ -895,7 +895,16 @@ class WidgetVersionAndDiagnosticsTests(unittest.TestCase):
         self.assertIn("委派#1 · +11.7% · 37h", rendered_labels)
         self.assertIn("按量积分", rendered_labels)
 
-        # 4. Stale _gj_routing is dropped automatically on render
+        # 4. primary_dev_mode == "auto" shows auto→ in strip and 自动主力/Auto Primary in badge
+        auto_routing = {**routing, "primary_dev_mode": "auto"}
+        self.assertEqual(menubar._gj_provider_badge("google", auto_routing, "zh"), ("自动主力 · +2.1% · 133h", "#86efac"))
+        self.assertEqual(menubar._gj_provider_badge("google", auto_routing, "en"), ("Auto Primary · +2.1% · 133h", "#86efac"))
+        auto_lean = {**auto_routing, "self_budget": {**routing["self_budget"], "google": {"mode": "lean"}}}
+        self.assertEqual(menubar._gj_provider_badge("google", auto_lean, "zh"), ("自动主力·省用 · +2.1% · 133h", "#fbbf24"))
+        self.assertIn("⚡ 主力 auto→Google (+2.1%)", menubar._gj_routing_summary_strip(auto_routing, "zh"))
+        self.assertIn("⚡ Primary auto→Google (+2.1%)", menubar._gj_routing_summary_strip(auto_routing, "en"))
+
+        # 5. Stale _gj_routing is dropped automatically on render
         app._gj_routing = {**routing, "generated_ts": now_ts - 5000.0}
         self.assertIsNone(app._active_gj_routing())
 

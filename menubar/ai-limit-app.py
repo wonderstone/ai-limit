@@ -1821,10 +1821,17 @@ def _load_gj_routing_state(path=None, *, now_ts=None):
         for item in (raw_delegates if isinstance(raw_delegates, list) else [])[:16]
         if isinstance(item, str) and item.strip()
     ]
+    raw_primary_mode = resources.get("primary_dev_mode")
+    primary_dev_mode = (
+        raw_primary_mode.strip().lower()
+        if isinstance(raw_primary_mode, str) and raw_primary_mode.strip()
+        else "pinned"
+    )
     routing = {
         "generated_ts": gen_ts,
         "stale_after_sec": stale_after,
         "primary_dev": primary_dev,
+        "primary_dev_mode": primary_dev_mode,
         "primary_dev_available": bool(resources.get("primary_dev_available", True)),
         "delegate_ranking": delegate_ranking,
         "self_budget": self_budget,
@@ -1850,9 +1857,14 @@ def _gj_provider_role(provider, routing, lang="zh"):
     if mode == "dispatch_only":
         return _tr(lang, "禁派", "Blocked"), "red"
     if key == routing.get("primary_dev") and routing.get("primary_dev_available", True):
+        is_auto = str(routing.get("primary_dev_mode") or "pinned").strip().lower() == "auto"
         if mode == "lean":
-            return _tr(lang, "主力·省用", "Primary·Lean"), "yellow"
-        return _tr(lang, "主力", "Primary"), "green"
+            return (
+                _tr(lang, "自动主力·省用", "Auto·Lean") if is_auto else _tr(lang, "主力·省用", "Primary·Lean")
+            ), "yellow"
+        return (
+            _tr(lang, "自动主力", "Auto Primary") if is_auto else _tr(lang, "主力", "Primary")
+        ), "green"
     delegates = routing.get("delegate_ranking") or []
     if key in delegates:
         rank = delegates.index(key) + 1
@@ -1915,7 +1927,9 @@ def _gj_routing_summary_strip(routing, lang="zh"):
     segments = []
     primary = routing.get("primary_dev")
     if primary and routing.get("primary_dev_available", True):
-        segments.append(f"{_tr(lang, '主力', 'Primary')} {_entry(primary)}")
+        is_auto = str(routing.get("primary_dev_mode") or "pinned").strip().lower() == "auto"
+        prefix = "auto→" if is_auto else ""
+        segments.append(f"{_tr(lang, '主力', 'Primary')} {prefix}{_entry(primary)}")
     delegates = [k for k in (routing.get("delegate_ranking") or []) if k != primary][:3]
     if delegates:
         segments.append(f"{_tr(lang, '委派', 'Delegate')} {' > '.join(_entry(k) for k in delegates)}")
