@@ -10,7 +10,10 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MINI_HOST="mac@mac-mini.local"
 DO_PUSH=1
-KEEP_ROLLBACK_BUILDS=3
+# Keep 0 unzipped menubar/dist-* copies: extra .app bundles inside the repo
+# register as duplicate ai-limit.app entries in macOS LaunchServices/Spotlight.
+# Any rollback can be rebuilt cleanly from git in ~35s via this script.
+KEEP_ROLLBACK_BUILDS=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -87,13 +90,18 @@ COPYFILE_DISABLE=1 tar -C "$REPO_ROOT/menubar/dist" -czf - ai-limit.app | ssh "$
   AI_LIMIT_PYTHON=/Users/mac/Desktop/ai-limit/.venv/bin/python ./install-api-agent.sh
 '
 
-echo "==> 6. Pruning any excess historical menubar/dist-* & build-* (keep ${KEEP_ROLLBACK_BUILDS})"
+echo "==> 6. Pruning untracked historical menubar/dist-* & build-* on AirM4 & ${MINI_HOST} (keep ${KEEP_ROLLBACK_BUILDS})"
 prune_old_builds() {
-  local dir="$1"
+  local repo="$1"
   local keep="$2"
+  local dir="$repo/menubar"
   local idx=0
   while IFS= read -r entry; do
     [[ -n "$entry" ]] || continue
+    local rel="${entry#"$repo"/}"
+    if git -C "$repo" ls-files --error-unmatch "$rel" >/dev/null 2>&1; then
+      continue
+    fi
     idx=$((idx + 1))
     if [[ "$idx" -gt "$keep" ]]; then
       rm -rf "$entry"
@@ -102,10 +110,40 @@ prune_old_builds() {
   for bdir in "$dir"/build-*; do
     [[ -e "$bdir" ]] || continue
     [[ "$(basename "$bdir")" == "build-icon" ]] && continue
+    local rel="${bdir#"$repo"/}"
+    if git -C "$repo" ls-files --error-unmatch "$rel" >/dev/null 2>&1; then
+      continue
+    fi
     rm -rf "$bdir"
   done
 }
-prune_old_builds "$REPO_ROOT/menubar" "$KEEP_ROLLBACK_BUILDS"
+prune_old_builds "$REPO_ROOT" "$KEEP_ROLLBACK_BUILDS"
+ssh "$MINI_HOST" "KEEP_ROLLBACK_BUILDS=${KEEP_ROLLBACK_BUILDS} bash -s" <<'REMOTE_PRUNE'
+set -euo pipefail
+repo="$HOME/Desktop/ai-limit"
+dir="$repo/menubar"
+idx=0
+while IFS= read -r entry; do
+  [[ -n "$entry" ]] || continue
+  rel="${entry#"$repo"/}"
+  if git -C "$repo" ls-files --error-unmatch "$rel" >/dev/null 2>&1; then
+    continue
+  fi
+  idx=$((idx + 1))
+  if [[ "$idx" -gt "$KEEP_ROLLBACK_BUILDS" ]]; then
+    rm -rf "$entry"
+  fi
+done < <(ls -1dt "$dir"/dist-* 2>/dev/null || true)
+for bdir in "$dir"/build-*; do
+  [[ -e "$bdir" ]] || continue
+  [[ "$(basename "$bdir")" == "build-icon" ]] && continue
+  rel="${bdir#"$repo"/}"
+  if git -C "$repo" ls-files --error-unmatch "$rel" >/dev/null 2>&1; then
+    continue
+  fi
+  rm -rf "$bdir"
+done
+REMOTE_PRUNE
 
 echo "==> 7. Verifying live /health parity on AirM4 & ${MINI_HOST}"
 sleep 2
