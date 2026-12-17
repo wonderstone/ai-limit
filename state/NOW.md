@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-17 15:21 NZDT（controller）
+更新：2026-12-17 15:28 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.88（392）：修完 Mac mini `api_credits` Cookie Bridge 掩盖真实登录过期的 Bug（#23 第一半，经 2 轮独立生产复审 PASS，356 tests）——写/读双端严格按 `API_CREDIT_BRIDGE_FIELDS` 白名单脱敏透传 `ok` 与认证失败状态，并将认证失败桥接鲜活窗对齐 900s 退避上限（1080s）杜绝抖动；#23 第二半（账单页只导航保活）经 Ops 核查发现现有唤醒从未成功过，待 Tristan 同意在 Air Chrome 跑 10s 单标签页实验验证。
+Air / Mini 与 `origin/main` 对齐并运行 Team 固定签名的 0.3.88（392）：#23 全量收官（看板 23/23 全部完成）——(1) 修复 Mac mini `api_credits` Cookie Bridge 掩盖真实登录过期问题（`API_CREDIT_BRIDGE_FIELDS` 双端白名单脱敏 + 1080s 鲜活窗，2 轮复审 PASS，356 tests）；(2) Mac mini 现场 10s `open -g` 只导航实验实测直接将 OpenAI API 余额从 `platform_auth_expired` 恢复为 `ok`（$195.95）且绕开 AppleScript `-10004`，实测证据与 4 条改造建议已回投 `mini-claude-ops` 与 `air-antigravity-gj` 推进 `gj-infra-health` 保活落地；双机 `api_credits` 目前均 3/3 正常。
 
 ## 当前目标
 
@@ -16,7 +16,7 @@ Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.88（392�
 
 ## 等你拍板
 
-- #23 修 Mini api_credits 桥接掩盖登录过期并接入保活 [menubar/ai-limit-app.py,ai_limit/api_server.py,test_menubar_cache_api_credit.py,test_provider_contract.py]：版本：0.3.88。进展：12-17 15:21 0.3.88 桥接透传修复经 2 轮复审 PASS（356 tests）发双机；Ops 核查现有唤醒从未成功，待做 10s Air 实验。下一步：等 Tristan 同意在 Air Chrome 做 10s 账单页实验并回投 Ops。此前：原下一步：完成桥接透传与单测，送独立生产复审后发 0.3.88 双机上线；12-17 15:13 Tristan 拍板同意（12-17）：开始修签名菜单栏桥接透传脱敏认证失败状态，并同步致信 Ops 接入账单页只导航保活；原版本：未发
+- 无
 
 ## 卡住
 
@@ -24,6 +24,7 @@ Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.88（392�
 
 ## 最近决定
 
+- **工程看板纳入边界（12-17）**：单次 API 登录过期不进 `state/IMPROVEMENTS.md`（由 18790 实时告警与 `needs_human` 处理），仅结构性根因（如桥接掩盖、跨机保活缺口）立卡推进
 - **安全加固并纳入本地 cookie 导出工具（PR #2 -> 0.3.78）**：复用已签名 ai-limit.app 的钥匙串与完全磁盘访问授权，移除 `--config` 绕过参数并加固目录 fd / O_NOFOLLOW 原子写、空值认证 cookie 拒写与 AppKit 前置纯 CLI 分流；InfoWeave 端改由该工具作为唯一写入方
 - **首轮每周联合自检圆桌圆满结案（规则 20261209-08）**：#9–#15 全部落地并经 mini-claude-ops 真机复验 PASS
 - **发版后自动统一推送并双机拉齐**：今后 ai-limit 升级发版并独立复审通过后，立刻统一推送 `origin/main` 并将 Air / Mini 双机代码与 Team 签名包拉齐，不再逐版停下等推送确认

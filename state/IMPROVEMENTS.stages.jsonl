@@ -8,3 +8,4 @@
 {"at": "2026-12-17T15:14:58+13:00", "card": "23", "holder": "air-antigravity-ai-limit", "stage": "review", "vendor": "google", "who": "controller"}
 {"at": "2026-12-17T15:21:03+13:00", "card": "23", "holder": "air-antigravity-ai-limit", "stage": "review", "vendor": "google", "verdict": "pass", "who": "controller"}
 {"at": "2026-12-17T15:21:26+13:00", "card": "23", "holder": "air-antigravity-ai-limit", "stage": "observe", "vendor": "google", "waiting_kind": "owner", "waiting_on": "Tristan 同意在 Air Chrome 开标签页做 10s 保活实验", "who": "controller"}
+{"at": "2026-12-17T15:28:51+13:00", "card": "23", "stage": "done", "who": "controller"}
