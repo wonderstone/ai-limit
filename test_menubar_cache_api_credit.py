@@ -113,6 +113,48 @@ class LegacyProjectionTest(unittest.TestCase):
         self.assertEqual(legacy["status"], "stale")
         self.assertEqual(legacy["observed_at"], "2026-10-30T22:06:59Z")
 
+    def test_api_credits_cache_entries_bridges_redacted_auth_failures_only(self):
+        v1 = {
+            "openai": {
+                "contract": "api-credit/v1",
+                "provider": "openai",
+                "status": "error",
+                "error_code": "platform_auth_expired",
+                "account_identity": {"profile": "Chrome/Default", "label": "Main"},
+                "organization_identity": {"id": "org-1", "name": "Main"},
+                "checked_at": "2026-12-17T02:00:00Z",
+                "observed_at": None,
+                "raw_cookie": "MUST_NOT_LEAK",
+            },
+            "claude": {
+                **_claude_v1(status="stale"),
+                "error_code": "auth_unavailable",
+                "secret_header": "MUST_NOT_LEAK",
+            },
+            "google": {
+                "contract": "api-credit/v1",
+                "provider": "google",
+                "status": "error",
+                "error_code": "fetch_failed",
+                "checked_at": "2026-12-17T02:00:00Z",
+            },
+            "ok_extra": {
+                **_claude_v1(status="ok"),
+                "page_sync_failed": True,
+                "raw_cookie": "MUST_NOT_LEAK",
+            },
+        }
+        entries = menubar._api_credits_cache_entries(v1)
+        self.assertEqual(set(entries.keys()), {"openai", "claude", "ok_extra"})
+        self.assertEqual(entries["openai"]["error_code"], "platform_auth_expired")
+        self.assertNotIn("raw_cookie", entries["openai"])
+        self.assertEqual(entries["claude"]["status"], "stale")
+        self.assertEqual(entries["claude"]["error_code"], "auth_unavailable")
+        self.assertNotIn("secret_header", entries["claude"])
+        self.assertEqual(entries["ok_extra"]["status"], "ok")
+        self.assertNotIn("page_sync_failed", entries["ok_extra"])
+        self.assertNotIn("raw_cookie", entries["ok_extra"])
+
 
 if __name__ == "__main__":
     unittest.main()

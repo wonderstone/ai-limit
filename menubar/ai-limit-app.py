@@ -561,14 +561,23 @@ def _claude_cache_entry(claude, api_credits_v1):
 
 
 def _api_credits_cache_entries(api_credits_v1):
-    """Persist only fresh ``ok`` api-credit/v1 provider snapshots for the local Cookie Bridge."""
+    """Persist fresh ``ok`` or redacted auth-failure api-credit/v1 snapshots for the local Cookie Bridge."""
     if not isinstance(api_credits_v1, dict):
         return None
-    fresh = {}
+    from ai_limit._credit_types import API_CREDIT_BRIDGE_AUTH_ERROR_CODES, API_CREDIT_BRIDGE_FIELDS
+
+    entries = {}
     for name, record in api_credits_v1.items():
-        if isinstance(record, dict) and record.get("status") == "ok" and record.get("observed_at"):
-            fresh[name] = record
-    return fresh or None
+        if not isinstance(record, dict):
+            continue
+        status = record.get("status")
+        if (status == "ok" and record.get("observed_at")) or (
+            status in {"error", "stale"}
+            and record.get("error_code") in API_CREDIT_BRIDGE_AUTH_ERROR_CODES
+            and record.get("checked_at")
+        ):
+            entries[name] = {k: record[k] for k in API_CREDIT_BRIDGE_FIELDS if k in record}
+    return entries or None
 
 
 def _save_cache(claude, cached):

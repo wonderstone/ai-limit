@@ -8,6 +8,40 @@ from typing import Any
 
 API_CREDIT_MAX_GRANTS = 256
 
+API_CREDIT_BRIDGE_AUTH_ERROR_CODES = frozenset({
+    "platform_auth_expired",
+    "auth_unavailable",
+    "google_platform_auth_unavailable",
+    "session_expired",
+    "account_session_invalid",
+    "auth_expired",
+    "token_expired",
+})
+
+API_CREDIT_BRIDGE_FIELDS = (
+    "contract",
+    "provider",
+    "status",
+    "account_identity",
+    "organization_identity",
+    "binding_status",
+    "currency",
+    "promotional_balance",
+    "purchased_balance",
+    "total",
+    "grants",
+    "purchased_grants",
+    "observed_at",
+    "checked_at",
+    "source_updated_at",
+    "source",
+    "error_code",
+    "refresh_error_code",
+    "next_grant_at",
+    "usage_restrictions",
+    "billing_url",
+)
+
 
 class _CollectorError(Exception):
     def __init__(self, error_code: str, *, mismatch: bool = False):

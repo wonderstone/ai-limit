@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-15 21:53 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-17 15:21 NZDT（controller）
 
 ## 一句话现状
 
-Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.87（391）：完成浮窗单源回显 Global Jade 路由速览条与卡片结余角标（#22，355 tests），并在 0.3.87 同步读取 `resources.primary_dev_mode`——`auto` 模式下顶部显示 `主力 auto→<vendor>`、卡片大标题角标显示 `自动主力`（`Auto Primary`），`pinned` 保持原样，与 18790 与钩子 100% 一致（`/v1/quota` 严守零环形依赖；看板 22/22 全部完成）。
+Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.88（392）：修完 Mac mini `api_credits` Cookie Bridge 掩盖真实登录过期的 Bug（#23 第一半，经 2 轮独立生产复审 PASS，356 tests）——写/读双端严格按 `API_CREDIT_BRIDGE_FIELDS` 白名单脱敏透传 `ok` 与认证失败状态，并将认证失败桥接鲜活窗对齐 900s 退避上限（1080s）杜绝抖动；#23 第二半（账单页只导航保活）经 Ops 核查发现现有唤醒从未成功过，待 Tristan 同意在 Air Chrome 跑 10s 单标签页实验验证。
 
 ## 当前目标
 
@@ -16,7 +16,7 @@ Air / Mini 与 `origin/main` 对齐并发布 Team 固定签名的 0.3.87（391�
 
 ## 等你拍板
 
-- 无
+- #23 修 Mini api_credits 桥接掩盖登录过期并接入保活 [menubar/ai-limit-app.py,ai_limit/api_server.py,test_menubar_cache_api_credit.py,test_provider_contract.py]：版本：0.3.88。进展：12-17 15:21 0.3.88 桥接透传修复经 2 轮复审 PASS（356 tests）发双机；Ops 核查现有唤醒从未成功，待做 10s Air 实验。下一步：等 Tristan 同意在 Air Chrome 做 10s 账单页实验并回投 Ops。此前：原下一步：完成桥接透传与单测，送独立生产复审后发 0.3.88 双机上线；12-17 15:13 Tristan 拍板同意（12-17）：开始修签名菜单栏桥接透传脱敏认证失败状态，并同步致信 Ops 接入账单页只导航保活；原版本：未发
 
 ## 卡住
 

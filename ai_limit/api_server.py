@@ -72,9 +72,14 @@ from ai_limit.providers import (  # noqa: E402
     _runninghub_batches_match_total,
 )
 from ai_limit.claude_limits import claude_weekly_model_limits, claude_cloud_session_credits  # noqa: E402
+from ai_limit._credit_types import (  # noqa: E402
+    API_CREDIT_BRIDGE_AUTH_ERROR_CODES,
+    API_CREDIT_BRIDGE_FIELDS,
+)
 from ai_limit.api_credits import (  # noqa: E402
     API_CREDIT_BILLING_URLS,
     API_CREDIT_CONTRACT,
+    API_CREDIT_RETRY_MAX_SECONDS,
     _spendable_view,
     claude_api_credit_legacy,
     live_api_credit_balances,
@@ -161,6 +166,9 @@ _CLAUDE_WIDGET_MAX_AGE_SECONDS = 900
 _GROK_WIDGET_MAX_AGE_SECONDS = 300
 _WIDGET_FALLBACK_MAX_AGE_SECONDS = 300
 _API_CREDIT_WIDGET_MAX_AGE_SECONDS = 600
+# Cover menubar exponential auth-failure backoff (900s) + 60s poll + margin so
+# Mini /v1/quota does not flap back to permission_denied during minutes 10-15.
+_API_CREDIT_AUTH_FAILURE_WIDGET_MAX_AGE_SECONDS = API_CREDIT_RETRY_MAX_SECONDS + 180
 _API_CREDIT_LOCAL_ACCESS_ERROR_CODES = {
     "platform_profile_access_denied",
     "google_credit_cookie_unavailable",
@@ -1176,7 +1184,11 @@ def _grok_payload() -> dict[str, Any]:
 
 
 def _api_credit_widget_fallback(provider: str, record: dict[str, Any]) -> dict[str, Any] | None:
-    """Return signed menubar Cookie Bridge api-credit/v1 snapshot ONLY on local Chrome/Keychain permission denial."""
+    """Return signed menubar Cookie Bridge api-credit/v1 snapshot ONLY on local Chrome/Keychain permission denial.
+
+    Supports both fresh ``ok`` balances and fresh allowlisted auth-failure records so
+    a LaunchAgent TCC permission error never masks a genuine platform session expiry.
+    """
     if not isinstance(record, dict) or record.get("status") != "error":
         return None
     if record.get("error_code") not in _API_CREDIT_LOCAL_ACCESS_ERROR_CODES:
@@ -1189,8 +1201,13 @@ def _api_credit_widget_fallback(provider: str, record: dict[str, Any]) -> dict[s
         not isinstance(row, dict)
         or row.get("contract") != API_CREDIT_CONTRACT
         or row.get("provider") != provider
-        or row.get("status") != "ok"
     ):
+        return None
+    row_status = row.get("status")
+    row_error_code = row.get("error_code")
+    is_ok = row_status == "ok"
+    is_auth_failure = row_status in {"error", "stale"} and row_error_code in API_CREDIT_BRIDGE_AUTH_ERROR_CODES
+    if not (is_ok or is_auth_failure):
         return None
     rec_acct = record.get("account_identity")
     rec_org = record.get("organization_identity")
@@ -1211,17 +1228,33 @@ def _api_credit_widget_fallback(provider: str, record: dict[str, Any]) -> dict[s
         bucket = row.get(grants_key)
         if bucket is not None and (not isinstance(bucket, list) or not all(isinstance(g, dict) for g in bucket)):
             return None
+    sanitized_row = {k: row[k] for k in API_CREDIT_BRIDGE_FIELDS if k in row}
     now = dt.datetime.now(dt.timezone.utc)
-    observed = _widget_time(row.get("observed_at"))
-    if observed is None or not -5 <= (now - observed).total_seconds() <= _API_CREDIT_WIDGET_MAX_AGE_SECONDS:
-        return None
-    result = _spendable_view(
-        row,
-        now_epoch=now.timestamp(),
-        status="ok",
-        checked_at=str(record.get("checked_at") or _utc_now()),
-        error_code=None,
-    )
+    if is_ok:
+        observed = _widget_time(sanitized_row.get("observed_at"))
+        if observed is None or not -5 <= (now - observed).total_seconds() <= _API_CREDIT_WIDGET_MAX_AGE_SECONDS:
+            return None
+        result = _spendable_view(
+            sanitized_row,
+            now_epoch=now.timestamp(),
+            status="ok",
+            checked_at=str(record.get("checked_at") or _utc_now()),
+            error_code=None,
+        )
+    else:
+        checked = _widget_time(sanitized_row.get("checked_at"))
+        if (
+            checked is None
+            or not -5 <= (now - checked).total_seconds() <= _API_CREDIT_AUTH_FAILURE_WIDGET_MAX_AGE_SECONDS
+        ):
+            return None
+        result = _spendable_view(
+            sanitized_row,
+            now_epoch=now.timestamp(),
+            status=str(row_status),
+            checked_at=str(sanitized_row.get("checked_at") or record.get("checked_at") or _utc_now()),
+            error_code=str(row_error_code),
+        )
     result["cache_hit"] = True
     result["bridge_source"] = "widget-bridge"
     return result
@@ -1505,15 +1538,7 @@ def _classify_error_class(payload: dict[str, Any]) -> str:
     ):
         return "timeout"
     if (
-        error_code in {
-            "account_session_invalid",
-            "session_expired",
-            "auth_expired",
-            "token_expired",
-            "platform_auth_expired",
-            "auth_unavailable",
-            "google_platform_auth_unavailable",
-        }
+        error_code in API_CREDIT_BRIDGE_AUTH_ERROR_CODES
         or any(tok in error_code for tok in ("auth_expired", "session_expired", "session_invalid"))
         or any(
             m in err

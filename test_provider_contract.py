@@ -280,3 +280,80 @@ class ProviderContractAndBridgeTests(unittest.TestCase):
             self.assertEqual(recomputed["promotional_balance"], 0.0)
             self.assertAlmostEqual(recomputed["total"], 13.92, places=2)
             self.assertEqual(recomputed["next_expiring_tranche"]["remaining"], 13.92)
+
+        # Fresh bridged auth expiry must surface through Mini TCC permission denial (not masked!),
+        # and non-allowlisted/tampered keys (raw_cookie, keychain_locked, error) must be stripped on read!
+        bridged_auth_err = {
+            "openai": {
+                "contract": api.API_CREDIT_CONTRACT,
+                "provider": "openai",
+                "status": "error",
+                "error_code": "platform_auth_expired",
+                "account_identity": ident,
+                "organization_identity": org,
+                "observed_at": None,
+                "checked_at": obs,
+                "raw_cookie": "MUST_NOT_LEAK",
+                "keychain_locked": True,
+                "error": "permission denied",
+            }
+        }
+        with patch.object(api, "_widget_cache_provider", return_value=bridged_auth_err):
+            surfaced = api._api_credit_widget_fallback("openai", perm_err)
+            self.assertIsNotNone(surfaced)
+            self.assertEqual(surfaced["status"], "error")
+            self.assertEqual(surfaced["error_code"], "platform_auth_expired")
+            self.assertEqual(surfaced["bridge_source"], "widget-bridge")
+            self.assertNotIn("raw_cookie", surfaced)
+            self.assertNotIn("keychain_locked", surfaced)
+            self.assertNotIn("error", surfaced)
+            ann = api._annotate_api_credit_record("openai", surfaced)
+            self.assertEqual(ann["error_class"], "auth_expired")
+            self.assertTrue(ann["needs_human"])
+            self.assertIn("platform.openai.com", ann["human_action"])
+
+        # Non-allowlisted keys are also stripped on ok bridge reads
+        with patch.object(api, "_widget_cache_provider", return_value={"openai": {**bridged["openai"], "raw_cookie": "LEAK"}}):
+            sanitized_ok = api._api_credit_widget_fallback("openai", perm_err)
+            self.assertIsNotNone(sanitized_ok)
+            self.assertNotIn("raw_cookie", sanitized_ok)
+
+        # In-backoff auth failure (e.g. 750s old during 900s retry backoff) stays bridged without flapping
+        in_backoff = (now - dt.timedelta(seconds=750)).isoformat().replace("+00:00", "Z")
+        with patch.object(api, "_widget_cache_provider", return_value={"openai": {**bridged_auth_err["openai"], "checked_at": in_backoff}}):
+            backoff_surfaced = api._api_credit_widget_fallback("openai", perm_err)
+            self.assertIsNotNone(backoff_surfaced)
+            self.assertEqual(backoff_surfaced["error_code"], "platform_auth_expired")
+
+        # Stale auth failure preserves last-good balance while flagging needs_human=True
+        old_obs = (now - dt.timedelta(hours=5)).isoformat().replace("+00:00", "Z")
+        bridged_stale_auth = {
+            "openai": {
+                **bridged["openai"],
+                "status": "stale",
+                "error_code": "auth_unavailable",
+                "observed_at": old_obs,
+                "checked_at": obs,
+            }
+        }
+        with patch.object(api, "_widget_cache_provider", return_value=bridged_stale_auth):
+            stale_surfaced = api._api_credit_widget_fallback("openai", perm_err)
+            self.assertIsNotNone(stale_surfaced)
+            self.assertEqual(stale_surfaced["status"], "stale")
+            self.assertEqual(stale_surfaced["error_code"], "auth_unavailable")
+            self.assertEqual(stale_surfaced["total"], 197.31)
+            ann_stale = api._annotate_api_credit_record("openai", stale_surfaced)
+            self.assertEqual(ann_stale["error_class"], "auth_expired")
+            self.assertTrue(ann_stale["needs_human"])
+
+        # Stale checked_at (> auth TTL), future skew (> 5s), malformed grants, or non-auth error_code must NOT be bridged
+        expired_check = (now - dt.timedelta(seconds=api._API_CREDIT_AUTH_FAILURE_WIDGET_MAX_AGE_SECONDS + 60)).isoformat().replace("+00:00", "Z")
+        future_check = (now + dt.timedelta(seconds=10)).isoformat().replace("+00:00", "Z")
+        with patch.object(api, "_widget_cache_provider", return_value={"openai": {**bridged_auth_err["openai"], "checked_at": expired_check}}):
+            self.assertIsNone(api._api_credit_widget_fallback("openai", perm_err))
+        with patch.object(api, "_widget_cache_provider", return_value={"openai": {**bridged_auth_err["openai"], "checked_at": future_check}}):
+            self.assertIsNone(api._api_credit_widget_fallback("openai", perm_err))
+        with patch.object(api, "_widget_cache_provider", return_value={"openai": {**bridged_stale_auth["openai"], "grants": ["not-a-dict"]}}):
+            self.assertIsNone(api._api_credit_widget_fallback("openai", perm_err))
+        with patch.object(api, "_widget_cache_provider", return_value={"openai": {**bridged_auth_err["openai"], "error_code": "fetch_failed"}}):
+            self.assertIsNone(api._api_credit_widget_fallback("openai", perm_err))
