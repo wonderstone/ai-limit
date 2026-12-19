@@ -2,12 +2,16 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/wonderstone/ai-limit/go-core/internal/credits"
 	"github.com/wonderstone/ai-limit/go-core/internal/model"
@@ -22,6 +26,10 @@ func (f liveTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	return &http.Response{StatusCode: 200, Header: http.Header{}, Request: r, Body: io.NopCloser(strings.NewReader(f(r)))}, nil
 }
+
+type quotaTransport func(*http.Request) (*http.Response, error)
+
+func (f quotaTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func liveConfig(t *testing.T) Config {
 	t.Helper()
@@ -290,5 +298,116 @@ func TestLiveCodexSnapshot(t *testing.T) {
 	p := e.Provider(t.Context(), "codex", false)
 	if p["5h_left"] != 88.0 || p["source"] != "snapshot" || p["observed_at"] != "2026-09-10T00:00:00Z" || !strings.HasSuffix(model.Text(p["fallback_reason"]), "monitor_disabled") {
 		t.Fatal("lost local observation or unsafe fallback")
+	}
+}
+
+func TestLiveCodexAggregateFallsBackBeforeDeadline(t *testing.T) {
+	c := liveConfig(t)
+	c.Deadline, c.ProviderTimeout = 800*time.Millisecond, 4*time.Second
+	c.ReadOnly = false // Exercise the shared quota cache on a second engine.
+	liveFile(t, filepath.Join(c.ConfigDir, "browser-sessions.json"), `{"chatgpt.com":[{"token":"fixture"}]}`)
+	var webCalls atomic.Int32
+	r := newLiveRegistry(c, &http.Client{Transport: quotaTransport(func(req *http.Request) (*http.Response, error) {
+		webCalls.Add(1)
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})})
+	e := New(c, r)
+	t.Cleanup(e.Close)
+	first := e.Quota(t.Context(), false, true).Providers["codex"]
+	if first["error_code"] != "timeout" || first["source"] != "snapshot" {
+		t.Fatalf("web timeout without a local reading: %v", first)
+	}
+
+	base := filepath.Join(c.Home, ".codex", "sessions", "2026", "12", "20")
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	observed := time.Now().Add(-time.Second).Truncate(time.Second)
+	old := observed.Add(-time.Hour)
+	for i := range 1000 {
+		path := filepath.Join(base, fmt.Sprintf("a-%04d.jsonl", i))
+		if err := os.WriteFile(path, []byte(`{"type":"session_meta"}`+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := os.Create(filepath.Join(base, "z-active.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	// Place the quota event after a GiB of sparse history so reading from
+	// the start would consume the request budget even on a cold cache.
+	if _, err := f.Seek(1<<30, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintf(f, "\n"+`{"type":"event_msg","timestamp":%q,"payload":{"type":"token_count","rate_limits":{"secondary":{"used_percent":80}}}}`+"\n"+`{"type":`, model.ISO(observed)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p := e.Quota(t.Context(), false, true).Providers["codex"]
+	if p["available"] != true || p["7d_left"] != 20.0 || p["source"] != "snapshot" || p["observed_at"] != model.ISO(observed) || p["fallback_reason"] != "timeout" {
+		t.Fatalf("aggregate lost the local Codex quota: %v", p)
+	}
+
+	other := New(c, r)
+	t.Cleanup(other.Close)
+	p = other.Quota(t.Context(), false, true).Providers["codex"]
+	if p["available"] != true || p["7d_left"] != 20.0 || obj(p["cache"])["status"] != "disk-hit" || webCalls.Load() != 2 {
+		t.Fatalf("aggregate did not reuse the cached Codex quota: %v (web calls %d)", p, webCalls.Load())
+	}
+}
+
+func TestLiveGeminiAggregateBridgesMissingCookies(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		unreadable bool
+		stale      bool
+	}{
+		{name: "missing"},
+		{name: "unreadable", unreadable: true},
+		{name: "stale snapshot", stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := liveConfig(t)
+			c.WidgetPath = filepath.Join(c.Home, ".ai-limit-menubar-cache.json")
+			if tc.unreadable {
+				// A directory can't be read as a browser session file. This
+				// fixture also works when tests run as root.
+				if err := os.MkdirAll(filepath.Join(c.ConfigDir, "browser-sessions.json"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			observed := time.Now().Add(-5 * time.Second)
+			if tc.stale {
+				observed = observed.Add(-c.BridgeTTL)
+			}
+			d := row{"gemini": row{"available": true, "subscription_status": "active", "left": 63, "observed_at": model.ISO(observed)}}
+			if err := store.WriteJSON(c.WidgetPath, d); err != nil {
+				t.Fatal(err)
+			}
+			r := newLiveRegistry(c, &http.Client{Transport: liveTransport(func(*http.Request) string {
+				t.Error("unexpected web request without Gemini cookies")
+				return "{}"
+			})})
+			e := New(c, r)
+			t.Cleanup(e.Close)
+			q := e.Quota(t.Context(), false, true)
+			p := q.Providers["gemini"]
+			if tc.stale {
+				if p["available"] != false || p["error_code"] != "gemini_session_missing" {
+					t.Fatalf("stale snapshot hid the missing session: %v", p)
+				}
+				return
+			}
+			if !slices.Contains(q.WidgetBridge.FreshProviders, "gemini") || p["available"] != true || obj(p["summary"])["remaining_percent"] != 63.0 || obj(p["cache"])["status"] != "widget-hit" || p["observed_at"] != model.ISO(observed) {
+				t.Fatalf("fresh Gemini snapshot was not served: %v", p)
+			}
+		})
 	}
 }

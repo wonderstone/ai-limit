@@ -203,7 +203,7 @@ func (e *Engine) resolve(name string, p, data row, now time.Time) row {
 	case "google":
 		use = obj(p["summary"])["quota_state"] != "live" && classify(p) != "auth_expired" && classify(p) != "not_logged_in" && !strings.Contains(code, "auth")
 	case "gemini":
-		use = p["available"] != true && (local || slicesCode(code, "gemini_cookie_unavailable"))
+		use = p["available"] != true && (local || code == "gemini_session_missing" || slicesCode(code, "gemini_cookie_unavailable"))
 	case "grok":
 		use = p["available"] != true && slicesCode(code, "grok_profile_unavailable")
 	case "google_flow":

@@ -108,11 +108,29 @@ func newLiveRegistry(c Config, client *http.Client) Registry {
 		}
 		return b.LLMBalances(ctx, env, credits.CacheTTL), nil
 	})
+	codexWeb := func(ctx context.Context, sessions []providers.Session, policy providers.CodexFallback) (row, string, error) {
+		// Leave time for the local snapshot within both the provider and
+		// aggregate deadlines, even when a request uses shorter budgets.
+		budget := 2 * time.Second
+		if c.Deadline > 0 {
+			budget = min(budget, c.Deadline/2)
+		}
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(deadline)/2)
+		}
+		web, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		d, source, err := u.CurrentCodex(web, sessions, policy)
+		if source == "" && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, "snapshot", &providers.Error{Code: "timeout"}
+		}
+		return d, source, err
+	}
 	p["codex"] = ProviderFunc(func(ctx context.Context, o Options) (row, error) {
 		sessions := browser.sessions("chatgpt.com")
 		// No app-server or window writes, even for an opt-in HTTP query.
 		safe := providers.CodexFallback{}
-		result, err := BindCodex(u.CurrentCodex, sessions, safe, safe).Collect(ctx, o)
+		result, err := BindCodex(codexWeb, sessions, safe, safe).Collect(ctx, o)
 		if err != nil || result["source"] != "snapshot" {
 			return result, err
 		}
