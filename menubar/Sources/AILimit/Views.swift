@@ -118,6 +118,11 @@ final class QuotaSurface: NSViewController {
         scroll.drawsBackground = false
         scroll.setContentHuggingPriority(.defaultLow, for: .vertical)
         scroll.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        let minScrollHeight = scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 420)
+        minScrollHeight.priority = .defaultHigh
+        let minBodyWidth = body.widthAnchor.constraint(greaterThanOrEqualToConstant: 400)
+        minBodyWidth.priority = .defaultHigh
+        NSLayoutConstraint.activate([minScrollHeight, minBodyWidth])
         scroll.documentView = rows
         rows.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
