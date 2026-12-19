@@ -9,10 +9,11 @@ final class DashboardSurface: NSViewController {
 
     func update(_ content: DashboardContent, labels: Labels, version: String, routing: String?,
                 status: String, actions: [ActionButton], emptyAction: ActionButton?,
+                open: @escaping (URL) -> Void,
                 menu: @escaping (DashboardContent.Source) -> NSMenu?) {
         _ = view
         scroll.canvas.update(content, labels: labels, version: version, routing: routing,
-                             status: status, actions: actions, emptyAction: emptyAction, menu: menu)
+                             status: status, actions: actions, emptyAction: emptyAction, open: open, menu: menu)
         scroll.layoutDashboard()
     }
 }
@@ -62,6 +63,7 @@ private final class DashboardCanvas: DashboardBox {
     private var actions: [ActionButton] = []
     private var emptyAction: ActionButton?
     private var contextMenu: ((DashboardContent.Source) -> NSMenu?)?
+    private var openURL: ((URL) -> Void)?
     private var renderedWidth: CGFloat?
 
     private let margin: CGFloat = 18
@@ -72,8 +74,10 @@ private final class DashboardCanvas: DashboardBox {
 
     func update(_ content: DashboardContent, labels: Labels, version: String, routing: String?,
                 status: String, actions: [ActionButton], emptyAction: ActionButton?,
+                open: @escaping (URL) -> Void,
                 menu: @escaping (DashboardContent.Source) -> NSMenu?) {
         self.content = content
+        self.openURL = open
         self.labels = labels
         self.version = version
         self.routing = routing
@@ -178,8 +182,17 @@ private final class DashboardCanvas: DashboardBox {
                 rowTop += drawRow(row, y: rowTop, width: inner, in: body)
             }
             if let notice = section.notice {
-                text(notice, NSRect(x: 0, y: rowTop, width: inner, height: 16), size: 10, color: 0xfda4af, in: body)
-                rowTop += 18
+                let pillWidth: CGFloat = section.signIn == nil ? 0 : 64
+                let height: CGFloat = section.signIn == nil ? 16 : 20
+                let field = text(notice, NSRect(x: 0, y: rowTop + (height - 16) / 2,
+                                                width: inner - pillWidth - (pillWidth > 0 ? 6 : 0), height: 16),
+                                 size: 10, color: 0xfda4af, in: body)
+                if let detail = section.noticeDetail { field.toolTip = detail }
+                if let url = section.signIn {
+                    signInButton(labels("Sign in", "去登录"), url: url,
+                                 frame: NSRect(x: inner - pillWidth, y: rowTop, width: pillWidth, height: height), in: body)
+                }
+                rowTop += height + 2
             }
             body.setFrameSize(NSSize(width: inner, height: rowTop))
             if let menu = body.menu {
@@ -240,14 +253,45 @@ private final class DashboardCanvas: DashboardBox {
             icon.contentTintColor = dashboardColor(foreground)
             pill.addSubview(icon)
             let valueWidth: CGFloat = alert.value.hasSuffix("%") ? 44 : min(90, width * 0.36)
-            text(alert.title, NSRect(x: 34, y: 5, width: width - valueWidth - 48, height: 18),
+            let trailing: CGFloat = alert.signIn == nil ? valueWidth : 72
+            text(alert.title, NSRect(x: 34, y: 5, width: width - trailing - 48, height: 18),
                  size: 11, weight: .medium, color: foreground, in: pill)
-            text(alert.value, NSRect(x: width - valueWidth - 12, y: 5, width: valueWidth, height: 18),
-                 size: 12, weight: .bold, color: foreground, alignment: .right, in: pill)
+            if let url = alert.signIn {
+                // The whole row is clickable; the pill on top of it shows that it is.
+                let row = signInButton("", url: url, frame: pill.bounds, filled: false, in: pill)
+                row.setAccessibilityElement(false)
+                signInButton(labels("Sign in ↗", "去登录 ↗"), url: url,
+                             frame: NSRect(x: width - trailing - 6, y: 4, width: trailing, height: 20), in: pill)
+            } else {
+                text(alert.value, NSRect(x: width - valueWidth - 12, y: 5, width: valueWidth, height: 18),
+                     size: 12, weight: .bold, color: foreground, alignment: .right, in: pill)
+            }
             top += 34
         }
         body.setFrameSize(NSSize(width: width, height: top))
         return top
+    }
+
+    @discardableResult
+    private func signInButton(_ title: String, url: URL, frame: NSRect, filled: Bool = true,
+                              in parent: NSView) -> ActionButton {
+        let open = openURL
+        let button = ActionButton(title) { _ in open?(url) }
+        button.identifier = NSUserInterfaceItemIdentifier(filled ? "signIn" : "signInRow")
+        button.isBordered = false
+        button.frame = frame
+        button.toolTip = url.absoluteString
+        if filled {
+            button.wantsLayer = true
+            button.layer?.backgroundColor = dashboardColor(0x2563eb).cgColor
+            button.layer?.cornerRadius = frame.height / 2
+            button.attributedTitle = NSAttributedString(string: title, attributes: [
+                .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
+                .foregroundColor: dashboardColor(0xffffff),
+            ])
+        }
+        parent.addSubview(button)
+        return button
     }
 
     private func heading(_ title: String, badge: RoutingSummary.Badge?, frame: NSRect,

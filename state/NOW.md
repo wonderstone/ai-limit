@@ -1,6 +1,6 @@
 # 此刻
 
-更新：2026-12-20 11:27 NZDT（Jade · air-codex-dashboard-parity）
+更新：2026-12-20 11:41 NZDT（Jade · air-claude-ai-limit-polish）
 
 ## 一句话现状
 
@@ -9,6 +9,8 @@
 `481eddb` 合入经典状态栏图标与分区额度行，以及使用匹配组织 CLI 元数据的 Claude Max / Ultra 档位识别。
 
 `feat/24-swift-dashboard-parity` 已按 `1ad082e` 移植双栏额度面板。AppKit 测试覆盖家族分组、额度环及告警，0.4.0（393）分支候选在 AirM4 构建、Apple Team 签名及严格校验通过。
+
+`feat/24-swift-menu-quick-login`：菜单下拉按 `1ad082e` 的项目与链接收紧（不再显示额度/余额行）；需要登录时，菜单顶部、浮窗对应区块与「需要注意」提供一键登录按钮。尚未合入 main、未发版安装。
 
 ## 当前目标
 
