@@ -59,56 +59,20 @@ bash make-dmg.sh
 
 ![CLI 截图（中文）](docs/screenshot-cli.png)
 
-### 环境要求
+### 构建与安装
 
-- macOS
-- Python 3.8+
-- Chrome 或 Firefox 已登录 [claude.ai](https://claude.ai)（用于读取 Claude 额度）
-- Chrome 或 Firefox 已登录 [chatgpt.com](https://chatgpt.com)（用于读取 CodeX 额度，推荐路径）
-- 本机 Gemini CLI / Antigravity 已登录（用于读取 Google 额度）
-- 本机 Copilot CLI（`copilot login`）或 GitHub CLI（`gh auth login`）已登录（用于菜单栏 App 读取 GitHub Copilot 额度）
-- Chrome 或 Firefox 已登录 [grok.com](https://grok.com)，且为 SuperGrok / X Premium+ 订阅（用于菜单栏 App 读取 Grok 额度；任意 Chrome profile 均可）
-- 可选：[CodeX CLI](https://developers.openai.com/codex/cli) 已安装并登录（作为浏览器 cookie 失效时的兜底路径）
-
-### 使用前提
-
-ai-limit 只读取你本机已有的 Claude / ChatGPT 登录态与本地使用记录，不提供订阅，也不会绕过任何额度限制。
-
-- 已开通并登录 Claude Code：显示 Claude Code 额度。
-- 已开通并登录 ChatGPT / CodeX：显示 CodeX 额度。
-- 已开通并登录 Gemini CLI / Antigravity：显示 Google 额度。
-- 已登录 Copilot CLI 或 GitHub CLI：菜单栏 App 显示 GitHub Copilot 当月 AI credits 额度。
-- 已登录 grok.com：菜单栏 App 显示 SuperGrok 每周额度池（以及 Extra Usage Credits 余额，如有）。
-- 未开通或未登录的服务会显示 ⚠️ 提示，可在菜单栏 App 的「监控服务」里关闭对应显示。
-- 如果两个服务都不可用，菜单栏会显示 `ai-limit ⚠️` 或对应错误提示。
-
-### 安装
-
-**1. 克隆项目**
+在 macOS 安装 Go 1.25 或更高版本，然后在仓库根目录运行：
 
 ```bash
-git clone https://gitee.com/zhuchenxi113/ai-limit.git ~/Developer/ai-limit
+mkdir -p "$HOME/.local/bin"
+(
+  cd go-core
+  go build -o "$HOME/.local/bin/ai-limit" ./cmd/ai-limit
+  go build -o "$HOME/.local/bin/ai-limitd" ./cmd/ai-limitd
+)
 ```
 
-**2. 安装依赖**
-
-```bash
-pip install -r requirements.txt
-```
-
-**3. 配置 alias**
-
-在 `~/.zshrc` 中添加：
-
-```bash
-alias ai-limit="python3 ~/Developer/ai-limit/usage.py"
-```
-
-然后执行：
-
-```bash
-source ~/.zshrc
-```
+把 `~/.local/bin` 加入 `PATH`，并移除旧的 `ai-limit` shell 别名。各服务所需的本地输入与菜单栏快照，请见[额度数据配置](go-core/internal/engine/README.md)。
 
 ### 用法
 
@@ -130,14 +94,14 @@ AI_LIMIT_LANG=zh ai-limit   # 强制中文
 
 ### 本地 JSON API
 
-`ai_limit/api_server.py` 在 `127.0.0.1:17655` 提供只读额度 JSON：`/health`、`/v1/quota`（全部 provider）、`/v1/quota/{codex,claude,copilot,grok,venice,runninghub,cloudflare}`。RunningHub 的 key 依次从 `RUNNINGHUB_API_KEY`、`~/.runninghub_api_key`、`~/.config/ai-limit/runninghub_api_key`、Recut 的 `~/Desktop/Recut/config/runninghub.env` 读取（打包的菜单栏 app 通常读不到 `~/Desktop`，给它放一份在 `~/.config/ai-limit/runninghub_api_key`）。登录时自动启动（用户 LaunchAgent `com.zhuchenxi.ai-limit-api`，日志在 `~/Library/Logs/ai-limit/`）：
+`~/.local/bin/ai-limitd` 提供只读额度 JSON，入口包括 `http://127.0.0.1:17655/health`、`/v1/quota` 和 `/v1/quota/<provider>`（例如 `/v1/quota/google-flow`）。服务也会定时检查额度，并可发送 macOS 通知。Codex app-server 兜底需按请求显式开启（`?allow_app_server=1`）。
+
+构建后二进制文件就绪，可安装用户 LaunchAgent `com.zhuchenxi.ai-limit-api`。日志位于 `~/Library/Logs/ai-limit/`。
 
 ```bash
-./install-api-agent.sh            # 安装 / 重装
-./install-api-agent.sh uninstall  # 卸载
+./install-api-agent.sh            # 安装或重装
+./install-api-agent.sh uninstall  # 卸载 LaunchAgent
 ```
-
-默认使用 pyenv `3.13.9`，可用 `AI_LIMIT_PYTHON` 指定其他解释器。Codex app-server 兜底仍需按请求显式开启（`?allow_app_server=1`）。
 
 ## 数据来源
 

@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-20 07:43 NZDT（Jade · air-codex-ailimit-go-wire）
+更新：2026-12-20 09:18 NZDT（Jade · air-codex-ailimit-zero-python）
 
 ## 一句话现状
 
-Air / Mini 与 `origin/main` 对齐并运行 Team 固定签名的 0.3.88（392）：#23 全量收官（看板 23/23 全部完成）——(1) 修复 Mac mini `api_credits` Cookie Bridge 掩盖真实登录过期问题（`API_CREDIT_BRIDGE_FIELDS` 双端白名单脱敏 + 1080s 鲜活窗，2 轮复审 PASS，356 tests）；(2) Mac mini 现场 10s `open -g` 只导航实验实测直接将 OpenAI API 余额从 `platform_auth_expired` 恢复为 `ok`（$195.95）且绕开 AppleScript `-10004`，实测证据与 4 条改造建议已回投 `mini-claude-ops` 与 `air-antigravity-gj` 推进 `gj-infra-health` 保活落地；双机 `api_credits` 目前均 3/3 正常。
+Air 的 `com.zhuchenxi.ai-limit-api` 正在运行 Go 版 `ai-limitd`。实查返回 12 路额度（9 路可用）和 3 路正常的菜单栏 API credit。Air 已安装的菜单栏 App 仍为内置 Python 的 0.3.88 版。
 
 ## 当前目标
 
@@ -12,15 +12,15 @@ Air / Mini 与 `origin/main` 对齐并运行 Team 固定签名的 0.3.88（392�
 
 ## 进行中
 
-- #24 `go-core/` 已合并 A 和 B（`68f031c`），本工作树已接入真实采集器和 11 路影子对照。12 包竞态测试通过（137 个顶层测试），vet 与无 CGO 构建通过。沙箱拒绝监听本机端口，已用内存 HTTP 验证，待 Air 实机对照，见 `go-core/internal/engine/README.md`。
+- #24 的 Grok、Google Flow 字段与 Go 安装入口已在 `feat/24-zero-python-cleanup` 修正。Go vet 通过，12 包竞态测试通过，独立端口的 JSON 响应已验证。
 
 ## 等你拍板
 
-- 无
+- 确认 Swift 菜单栏源码所在位置，或确认菜单栏独立保留现有安装。
 
 ## 卡住
 
-- 无
+- 本分支及当前远端分支均无 Swift 菜单栏源码。删除现有 Python 源码将导致菜单栏 App 无法在本分支重建。
 
 ## 最近决定
 
@@ -29,13 +29,12 @@ Air / Mini 与 `origin/main` 对齐并运行 Team 固定签名的 0.3.88（392�
 - **首轮每周联合自检圆桌圆满结案（规则 20261209-08）**：#9–#15 全部落地并经 mini-claude-ops 真机复验 PASS
 - **发版后自动统一推送并双机拉齐**：今后 ai-limit 升级发版并独立复审通过后，立刻统一推送 `origin/main` 并将 Air / Mini 双机代码与 Team 签名包拉齐，不再逐版停下等推送确认
 - **数据源过期 / 登录态丢失归属铁律**：ai-limit 数据源过期与浏览器登录态丢失由 ai-limit 总控管到底并优先自主排查恢复；确需人工登录（needs_human）时直接告知 Tristan（写明主机、浏览器与页面），绝不把「请去登录」踢回给上报角色
-- RunningHub 只显示积分（附到期时间）和钱包，不再显示 RH 币
 
 ## 先读
 
 - `AGENTS.md`
-- `ai_limit/version.py`
-- `ai_limit/api_server.py`
-- `ai_limit/cookie_export.py`
+- `go-core/internal/engine/README.md`
+- `go-core/internal/server/server.go`
+- `install-api-agent.sh`
 - `docs/COOKIE_EXPORT.md`
 - `menubar/ai-limit-app.py`

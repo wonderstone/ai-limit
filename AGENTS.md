@@ -29,9 +29,9 @@
 ## ai-limit 运维与发版速查（Ops Runbook）
 
 - **本地只读 API**：`http://127.0.0.1:17655`（`/health`、`/v1/quota`、`/v1/quota/{codex,claude,copilot,grok,venice,runninghub,cloudflare,google-flow}`）。
-- **三个本机服务 / LaunchAgent 边界**：
-  1. `com.zhuchenxi.ai-limit-api`（`install-api-agent.sh`，`ProcessType=Standard`）：本地只读 JSON API，日志在 `~/Library/Logs/ai-limit/api-server.{log,err.log}`；支持 `restart_allowed`（`launchctl kickstart -k gui/$(id -u)/com.zhuchenxi.ai-limit-api`）。
+- **本机组件 / LaunchAgent 边界**：
+  1. `com.zhuchenxi.ai-limit-api`（`install-api-agent.sh`，`ProcessType=Standard`）：运行 `~/.local/bin/ai-limitd`，提供本地只读 JSON API 和后台额度通知。API 日志在 `~/Library/Logs/ai-limit/api-server.{log,err.log}`。正常维护使用 `launchctl kickstart -k gui/$(id -u)/com.zhuchenxi.ai-limit-api`。
   2. `/Applications/ai-limit.app`（`com.zhuchenxi.ai-limit`，开机自启菜单栏 App，Apple Team 固定签名 `OU=N86HJH9M97`）：持有 macOS FDA 与 `Chrome Safe Storage` 钥匙串 ACL，每 60s 刷新并写入 `~/.ai-limit-menubar-cache.json`，兼作 Mini 端 Chrome cookie 观测桥（严禁给通用 `.venv/bin/python` 授予 FDA）。
-  3. `ai_limit/daemon.py`：可选后台通知守护（默认未启，独立于 17655 API）。
-- **发版与双机同步**：统一在 AirM4（`arm64`）执行 `./scripts/release_dual_mac.sh`（自动跑全量测试、Team 签名、推 `origin/main`、双机拉齐、按保留 3 版自清构建目录并验 `/health`）。勿在非交互 SSH 的 Mac mini 上执行 `codesign`。
+  3. `~/.local/bin/ai-limit`：`go-core` 构建的交互式命令行工具。
+- **发版与双机同步**：统一在 AirM4（`arm64`）执行 `./scripts/release_dual_mac.sh`（运行测试，构建 Go 命令和 Team 签名的菜单栏 App，推 `origin/main`，双机同步并验 `/health`）。勿在非交互 SSH 的 Mac mini 上执行 `codesign`。
 - **登录态丢失（`needs_human`）归属**：`ai-limit` 数据源过期/登录态丢失由 `air-antigravity-ai-limit` 主责排查到底；确需人类登录时直告 Tristan 并写进 `state/IMPROVEMENTS.md`「等主人」（标明主机、浏览器 profile 与 URL），不踢回上报角色。

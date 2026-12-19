@@ -25,16 +25,9 @@ It should not automate browser windows in the background. A browser may be opene
 
 ## Shared Browser-Session Pattern
 
-Claude, Codex, and Gemini App are consumer/web products. Their usage pages are not backed by public stable quota APIs, but the pages themselves still fetch quota data from internal endpoints.
+Claude, Codex, and Gemini App fetch usage from internal endpoints. The Go CLI and daemon use explicitly configured session inputs, local CLI observations, and eligible menu bar snapshots. The installed menu bar app may collect those snapshots independently. See the [Go input and fallback rules](../go-core/internal/engine/README.md).
 
-ai-limit follows the same pattern for each:
-
-1. Read browser cookies with `browser_cookie3`.
-2. Build a normal HTTP request with the cookie header and browser-like request headers.
-3. Fetch only the usage endpoint needed for quota display.
-4. Parse and normalize the returned JSON-like payload.
-
-This does not bypass authentication. If the browser is not signed in, the cookie is expired, or the account lacks access, the request fails.
+For an authorized session, the Go collector requests the provider's usage endpoint and normalizes the result. Expired credentials and missing account access remain visible as provider errors.
 
 ## Authentication Materials
 
@@ -42,13 +35,13 @@ ai-limit should use the smallest existing local credential material needed to re
 
 | Material | Used for | Where ai-limit obtains it | How it is used | Stored by ai-limit |
 | --- | --- | --- | --- | --- |
-| Browser cookies | Claude, Codex / ChatGPT, Gemini App | `browser_cookie3` reading Chrome/Firefox cookies from the user's existing browser profile | Sent as the request `Cookie` header or attached to a Python cookie opener | No |
+| Browser cookies | Claude, Codex / ChatGPT, Gemini App | Explicitly configured session inputs for `go-core` | Sent as the request `Cookie` header | The Go collector reads configured inputs |
 | `lastActiveOrg` cookie | Claude | `.claude.ai` cookie jar | Selects the Claude organization in `/api/organizations/{orgId}/usage` | No |
 | ChatGPT web access token | Codex / ChatGPT | Response from `https://chatgpt.com/api/auth/session`, requested with ChatGPT cookies | Sent as `Authorization: Bearer ...` to `backend-api/codex/usage` | No |
 | Gemini page tokens: `cfb2h`, `FdrFJe`, `SNlM0e` | Gemini App | HTML returned by `https://gemini.google.com/usage`, requested with Google cookies | Used as batchexecute query/body parameters | No |
 | Google OAuth refresh/access token | Google Code Assist / Gemini CLI | `~/.gemini/oauth_creds.json` | Refreshes and calls `cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota` | No new copy; reads existing file |
 | Antigravity CSRF token | Antigravity sidecar | Antigravity language-server process arguments | Sent as `x-codeium-csrf-token` to the local sidecar | No |
-| grok.com cookies (`sso`, `sso-rw`, `cf_clearance`) | Grok | `browser_cookie3` reading each Chrome profile's cookie DB, then Firefox | Sent as the request `Cookie` header | No |
+| grok.com session | Grok | Explicitly configured session input for `go-core` | Sent as the request `Cookie` header | The Go collector reads configured inputs |
 | GitHub token (`gho_` / `ghu_` / `github_pat_`) | GitHub Copilot | `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, then the `copilot-cli` Keychain item, then `gh auth token` | Sent as `Authorization: token …` to `copilot_internal/user` | No |
 
 Important distinctions:
@@ -94,7 +87,7 @@ Risk profile:
 
 #### `claude.api_credit` in the menu bar cache (consumer contract)
 
-Since 0.3.48 the balance is fetched by the account-bound api-credit/v1 path (`ai_limit/api_credits.py`), separately from Claude quota. Other tools still read the legacy field from `~/.ai-limit-menubar-cache.json` — InfoWeave's Anthropic budget sums the `subscription_api_credit` tranches there — so the cache must keep carrying it:
+The account-bound `api-credit/v1` balance in [`go-core/internal/credits`](../go-core/internal/credits) is separate from Claude quota. InfoWeave's Anthropic budget also reads `subscription_api_credit` tranches from the installed app's `~/.ai-limit-menubar-cache.json`:
 
 - The menu bar writes `claude.api_credit` through `claude_api_credit_legacy()`, the same adapter the local API uses for its own `api_credit` field.
 - Shape: `org_id`, `org_name`, `currency`, `balance`, `granted`, `remaining_percent`, `expires_at`, `tranches[]` (`name`, `program_id`, `granted`, `remaining`, `expires_at`, `granted_at`, …), `auto_reload`, `source`, plus `observed_at` (when the balance was read) and `status` (added in 0.3.51).

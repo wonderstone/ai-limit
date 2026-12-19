@@ -66,7 +66,8 @@ Copilot and Cloudflare use the menu snapshot's explicit `cached_at` time
 when a row lacks its own observation time. The snapshot must be healthy
 and the reading at most 300 seconds old. A menu refresh can carry over
 an older row, so this clock cannot prove when the provider last responded.
-Flow retains its individual timestamp and `widget-hit` cache metadata.
+Flow retains its individual timestamp. The primary response omits `cache`;
+an eligible permission-error fallback reports `widget-hit`.
 Billing uses a 600-second limit for balances and 1080 seconds for auth
 failures. These clocks and cache metadata may differ from direct probes.
 
