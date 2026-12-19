@@ -179,7 +179,9 @@ func (e *Engine) collect(ctx context.Context, name string, o Options, w store.Wi
 	}
 	if name == "codex" {
 		if p := e.cachedCodex(o.AllowAppServer, now); p != nil {
-			return p
+			if w := codexWidget(w, now); w == nil || model.Time(p["observed_at"]).After(model.Time(w["observed_at"])) {
+				return p
+			}
 		}
 	}
 	collector := e.reg.Providers[name]
@@ -210,6 +212,9 @@ func (e *Engine) collect(ctx context.Context, name string, o Options, w store.Wi
 	}
 	p = e.resolve(name, p, w.Data, time.Now())
 	if name == "codex" && ctx.Err() == nil && (p["available"] == true || p["allow_app_server"] != nil && !transient(p)) {
+		if p["available"] == true && obj(p["cache"])["status"] == "widget-hit" {
+			return p
+		}
 		if p["available"] == true {
 			p["cache"] = cacheMeta("miss", nil, 0, e.cfg.CodexTTL)
 		}

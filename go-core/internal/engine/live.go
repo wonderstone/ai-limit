@@ -7,7 +7,9 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,12 +39,19 @@ func (f keyFiles) Open(name string) (fs.File, error) {
 }
 
 func newLiveRegistry(c Config, client *http.Client) Registry {
+	return liveRegistry(c, client, nil)
+}
+
+func liveRegistry(c Config, client *http.Client, producer *MenuBridge) Registry {
 	dir := c.ConfigDir
 	if dir == "" {
 		dir = store.ConfigDir(c.Home)
 	}
 	pages := &store.Pages{Dir: dir}
 	browser := browserFiles{home: c.Home, dir: dir}
+	if producer != nil {
+		browser.native = producer.sessions
+	}
 	u := &providers.Client{HTTP: client, Timeout: c.ProviderTimeout}
 	b := &credits.Client{HTTP: client, Timeout: c.CreditsTimeout}
 	p := map[string]ProviderCollector{}
@@ -68,6 +77,9 @@ func newLiveRegistry(c Config, client *http.Client) Registry {
 				host := strings.TrimPrefix(s.BaseURL, "https://")
 				if site := browser.sessions(host); len(site) > 0 && site[0].SiteToken != "" {
 					s.SiteToken = site[0].SiteToken
+					if producer != nil {
+						s.CacheDir = dir
+					}
 				} else {
 					s.CacheDir = dir
 				}
@@ -89,16 +101,27 @@ func newLiveRegistry(c Config, client *http.Client) Registry {
 	})
 	p["google"] = ProviderFunc(func(ctx context.Context, o Options) (row, error) {
 		s, err := providers.ResolveGoogleSession(home, os.Getenv("GOOGLE_CLIENT_ID"), os.Getenv("GOOGLE_CLIENT_SECRET"))
-		if err != nil {
+		if err != nil && producer == nil {
 			if err.Error() == "google_credentials_unreadable" {
 				return nil, err
 			}
-			return nil, nil
+			return widgetSnapshot("google", o.widget.Data, "", time.Now()), nil
 		}
 		s.LogDir = filepath.Join(c.Home, ".gemini", "antigravity-cli", "log")
 		// No CLIPath is supplied, so Antigravity can read but never
 		// regenerate the CLI cache or start an interactive process.
 		s.CacheDir = filepath.Join(c.Home, ".cache", "ai-limit")
+		if producer != nil {
+			s.CLIPath, _ = exec.LookPath("agy")
+			s.Force = producer.input.Force
+		}
+		if err != nil {
+			p, err := Bind("google", u.Antigravity, s).Collect(ctx, o)
+			if err != nil {
+				return nil, nil // optional without an OAuth or Antigravity observation
+			}
+			return p, nil
+		}
 		return Bind("google", u.Google, s).Collect(ctx, o)
 	})
 	p["llm_api"] = Adapt("llm_api", func(ctx context.Context, _ Options) (row, error) {
@@ -127,7 +150,12 @@ func newLiveRegistry(c Config, client *http.Client) Registry {
 		return d, source, err
 	}
 	p["codex"] = ProviderFunc(func(ctx context.Context, o Options) (row, error) {
-		sessions := browser.sessions("chatgpt.com")
+		sessions, configured := browser.lookup("chatgpt.com")
+		if producer == nil && !configured {
+			if d := codexWidget(o.widget, time.Now()); d != nil {
+				return d, nil
+			}
+		}
 		// No app-server or window writes, even for an opt-in HTTP query.
 		safe := providers.CodexFallback{}
 		result, err := BindCodex(codexWeb, sessions, safe, safe).Collect(ctx, o)
@@ -202,10 +230,35 @@ func newLiveRegistry(c Config, client *http.Client) Registry {
 		if d != nil {
 			return Normalize("grok", d, o, time.Now()), nil
 		}
-		profile := pages.GrokProfile()
-		for _, s := range browser.sessions("grok.com") {
+		profile, err := pages.GrokProfile()
+		if err != nil {
+			return failure("grok", localized("Bound Grok profile configuration is unreadable", "无法读取 Grok 浏览器配置")), nil
+		}
+		sessions, configured := browser.lookup("grok.com")
+		if producer == nil && !configured && profile == "" {
+			if p := widgetSnapshot("grok", o.widget.Data, "", time.Now()); p != nil {
+				return p, nil
+			}
+		}
+		for _, s := range sessions {
 			if profile == "" || s.Profile == "Chrome/"+profile || s.Profile == profile {
-				return Bind("grok", u.Grok, s).Collect(ctx, o)
+				if producer == nil {
+					return Bind("grok", u.Grok, s).Collect(ctx, o)
+				}
+				d, err := u.Grok(ctx, s)
+				if err != nil {
+					if p := publicFailure("grok", err, nil); p != nil {
+						return p, nil
+					}
+					return nil, err
+				}
+				p := Normalize("grok", d, o, time.Now())
+				for _, key := range []string{"prepaid_balance_cents", "on_demand_cap_cents", "on_demand_used_cents"} {
+					p[key] = d[key]
+				}
+				p["profile"] = profile
+				p["unbound"] = profile == ""
+				return p, nil
 			}
 		}
 		if profile != "" {
@@ -220,19 +273,40 @@ func newLiveRegistry(c Config, client *http.Client) Registry {
 		if len(s) == 0 {
 			return missing("gemini"), nil
 		}
-		return Bind("gemini", u.Gemini, s[0]).Collect(ctx, o)
+		for _, session := range s {
+			p, err := Bind("gemini", u.Gemini, session).Collect(ctx, o)
+			if producer == nil || err != nil || p["error_code"] != "gemini_session_expired" {
+				return p, err
+			}
+		}
+		return missing("gemini"), nil
 	})
 	p["google_flow"] = ProviderFunc(func(ctx context.Context, o Options) (row, error) {
 		google, err := pages.Binding("google")
 		sessions, configured := browser.lookup("flow.google.com")
+		if producer != nil && google.Profile != "" && producer.denied(google.Profile) {
+			hasBoundSession := slices.ContainsFunc(sessions, func(s providers.Session) bool { return s.Profile == google.Profile })
+			if !hasBoundSession {
+				p := failure("google_flow", "Bound Google Flow profile unavailable")
+				p["error_code"] = "chrome_cookie_permission_denied"
+				return p, nil
+			}
+		}
 		if !configured && err == nil {
 			return menuQuota(o.widget, "google_flow", google.Profile, time.Now()), nil
 		}
-		return BindFlow(b.GoogleFlow, sessions, google.Profile).Collect(ctx, o)
+		fetch := b.GoogleFlow
+		if producer != nil && producer.input.Force {
+			fetch = func(ctx context.Context, s []credits.Session, profile string, _ bool) (time.Time, row, error) {
+				return b.GoogleFlow(ctx, s, profile, true)
+			}
+		}
+		return BindFlow(fetch, sessions, google.Profile).Collect(ctx, o)
 	})
 	billing := widgetCreditsFunc(func(ctx context.Context, w store.Widget) (model.Records, error) {
 		sessions := map[string]credits.Session{}
 		snapshots := model.Records{}
+		denied := map[string]credits.Binding{}
 		for name, host := range map[string]string{"openai": "platform.openai.com", "claude": "platform.claude.com", "google": "me.developers.google.com"} {
 			binding, err := pages.Binding(name)
 			if err != nil || binding.Profile == "" || binding.ID == "" || (name != "claude" && !binding.Allowed) {
@@ -248,8 +322,33 @@ func newLiveRegistry(c Config, client *http.Client) Registry {
 					break
 				}
 			}
+			if producer != nil && name == "openai" && !configured {
+				if s, ok := readPlatformSession(ctx, c.Home, binding.Profile); ok {
+					sessions[name] = s
+				}
+			}
+			if producer != nil && !configured && producer.denied(binding.Profile) {
+				denied[name] = credits.Binding{Provider: name, Profile: binding.Profile, Label: binding.Account,
+					OrgID: binding.ID, OrgName: binding.Name, ReusePlatformSession: binding.Allowed}
+			}
 		}
-		return b.APIBalancesWithSnapshots(ctx, dir, sessions, false, snapshots), nil
+		records := b.APIBalancesWithSnapshots(ctx, dir, sessions, producer != nil && producer.input.Force, snapshots)
+		if len(denied) > 0 {
+			now := time.Now()
+			prior := store.ReadWidget(producer.path, now, 300*time.Second)
+			for name, binding := range denied {
+				if _, ok := sessions[name]; ok || model.Truth(records[name]["page_snapshot"]) {
+					continue
+				}
+				local := credits.LocalAccessError(binding, "chrome_cookie_permission_denied", now)
+				if old := credits.BridgeFallback(local, obj(obj(prior.Data["api_credits_v1"])[name]), now); old != nil {
+					records[name] = old
+				} else {
+					records[name] = local
+				}
+			}
+		}
+		return records, nil
 	})
 	return Registry{Providers: p, Credits: billing}
 }

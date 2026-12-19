@@ -47,7 +47,7 @@ func creditAction(name string) string {
 	return "刷新 " + name + " API 账单页"
 }
 
-const permissionAction = "确认 /Applications/ai-limit.app 正在运行且拥有 macOS Full Disk Access 与 Chrome Safe Storage 权限（勿向通用 Python 授权）"
+const permissionAction = "确认 /Applications/ai-limit.app 正在运行且拥有 macOS Full Disk Access 与 Chrome Safe Storage 权限"
 const transientMarkers = "timed out|timeout|超时|deadline|connection reset|broken pipe|temporary failure|network unreachable|name or service not known|nodename nor servname"
 const authMarkers = "auth|sign-in|sign in|cookie|expired|401|403|mismatch|binding|permission|keychain|登录|失效|过期|权限|钥匙串|鉴权|绑定"
 
@@ -146,6 +146,12 @@ func annotate(name string, p row, credit bool, now time.Time) {
 		labels := waiting(p, now)
 		p["waiting_reset_buckets"] = labels
 		if p["available"] == true {
+			if p["bridge_error_class"] == "permission_denied" {
+				p["error_class"] = "permission_denied"
+				p["human_action"] = permissionAction
+				p["needs_human"] = true
+				return
+			}
 			if len(labels) > 0 {
 				p["waiting_reset"] = true
 				p["error_class"] = "waiting_reset"

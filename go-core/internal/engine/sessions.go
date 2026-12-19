@@ -15,7 +15,10 @@ import (
 	"github.com/wonderstone/ai-limit/go-core/internal/store"
 )
 
-type browserFiles struct{ home, dir string }
+type browserFiles struct {
+	home, dir string
+	native    func(string) ([]providers.Session, bool)
+}
 
 // Keep the input schema separate from providers.Session. A file cannot
 // choose a request destination, set CLIPath or opt into disk writes.
@@ -72,7 +75,13 @@ func (b browserFiles) lookup(host string) ([]providers.Session, bool) {
 		}
 		return sessions, true
 	}
-	return b.exports(host, now)
+	if sessions, configured := b.exports(host, now); configured {
+		return sessions, true
+	}
+	if b.native != nil {
+		return b.native(host)
+	}
+	return nil, false
 }
 
 func usable(host string, s providers.Session) bool {

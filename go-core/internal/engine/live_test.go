@@ -232,7 +232,7 @@ func TestLiveRegistry(t *testing.T) {
 
 func TestLiveExportScopeAndReload(t *testing.T) {
 	c := liveConfig(t)
-	files := browserFiles{c.Home, c.ConfigDir}
+	files := browserFiles{home: c.Home, dir: c.ConfigDir}
 	path := filepath.Join(c.Home, "exports", "session.txt")
 	liveFile(t, filepath.Join(c.ConfigDir, "cookie-export.json"), `{
 		"domains":["claude.ai"],"profiles":["Default"],"output_dirs":["~/exports"],
@@ -265,7 +265,7 @@ func TestLiveExportScopeAndReload(t *testing.T) {
 
 func TestLiveSessionPrecedence(t *testing.T) {
 	c := liveConfig(t)
-	files := browserFiles{c.Home, c.ConfigDir}
+	files := browserFiles{home: c.Home, dir: c.ConfigDir}
 	cache := filepath.Join(c.Home, ".cache", "ai-limit", "browser-sessions.json")
 	configFile := filepath.Join(c.ConfigDir, "browser-sessions.json")
 	liveFile(t, cache, `{"grok.com":[{"profile":"Default","cookie":"sso=PRIVATE"}]}`)

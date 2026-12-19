@@ -24,8 +24,7 @@ import (
 const DefaultHost = "127.0.0.1"
 const DefaultPort = 17655
 
-// Preserve the reference Handler.version_string() as a compatibility header.
-const serverHeader = "ai-limit-local-api/0 Python/3.13.9"
+const serverHeader = "ai-limit-local-api/0"
 
 //go:embed page_sync.html
 var page string

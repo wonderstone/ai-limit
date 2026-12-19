@@ -8,44 +8,45 @@ If you find it useful, a Star would be appreciated: [GitHub](https://github.com/
 
 ## macOS Menu Bar App
 
-Lives in the menu bar, shows live quota at a glance — no terminal needed. Because it displays text data directly in the menu bar, it takes up more space than a typical icon-only app; a menu bar manager like Bartender is recommended.
+ai-limit uses Swift 6.2 and AppKit for its Apple silicon menu bar app. The
+pure-Go 1.25 backend provides the CLI, quota API, provider collectors and
+background notifications. The project build and runtime require zero Python.
 
-![Menu bar screenshot](docs/screenshot-menubar.png)
+The menu bar shows the selected 5-hour or weekly quota. Open it for provider
+details, balances, reset times and refresh status. Settings include English
+and Chinese, provider visibility and launch at login. The dashboard can
+also run in a separate window.
 
-![Menu bar in context](docs/screenshot-menubar-2.png)
-
-![Menu bar in context](docs/screenshot-menubar-3.png)
-
-<table><tr>
-  <td><img src="docs/screenshot-menubar-dropdown-v031-en.png" width="280" /></td>
-  <td><img src="docs/screenshot-menubar-dropdown-v031.png" width="280" /></td>
-</tr></table>
-
-**One-line install**
+**Install the current release**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/zhuchenxi113/ai-limit/main/install.sh | bash
 ```
 
-First launch: right-click the app → Open → Open Anyway (bypasses Gatekeeper; the app is not notarized)
+A native release includes the Go daemon and CLI. For a DMG installed by
+dragging the app into Applications, use the app's **Install Go Backend…**
+action if the daemon is missing.
 
-**Features**
-
-- Chinese / English UI toggle
-- 5-hour / 7-day quota window toggle
-- Claude, Codex, Google, GitHub Copilot, and Grok shown simultaneously, each independently configurable
-- Manual refresh
-- Click to expand details (plan, usage, reset time)
-
-**Build from source**
+**Build from source on Apple silicon with Swift 6.2 and Go 1.25**
 
 ```bash
-cd menubar
-/opt/homebrew/bin/python3.13 setup.py py2app
-bash make-dmg.sh
+./menubar/build_app.sh
+./menubar/make-dmg.sh
 ```
 
-> Homebrew Python is required. Anaconda Python causes dylib path conflicts that prevent the packaged app from launching.
+The app is built at `menubar/dist/ai-limit.app` for macOS 13 or newer. Team
+signing defaults to `N86HJH9M97`. Set `AI_LIMIT_TEAM_ID` and optionally
+`AI_LIMIT_SIGN_IDENTITY` to select an identity. Pass `--allow-adhoc` to
+the build and DMG scripts for a development build when the Team identity is
+unavailable. Browser collection uses the installed App's Full Disk Access
+and Chrome Safe Storage authorization associated with its Team signature.
+
+The app refreshes the read-only Go API every 60 seconds. The installed app
+also produces private, redacted browser observations in
+`~/.ai-limit-menubar-cache.json`, including Claude, Gemini, Flow, Grok and the
+Claude, Google and OpenAI API-credit records. Per-source timestamps preserve
+the age of each reading. See [API credit setup](docs/API_CREDITS.md) and
+[allowlisted cookie export](docs/COOKIE_EXPORT.md).
 
 ---
 
@@ -133,7 +134,7 @@ Data sources are tried in priority order:
 
 The browser path (1) reuses the same analytics endpoint that powers the chatgpt.com dashboard. It returns **merged Cloud + CLI usage**, is read-only, and does not trigger a new window. This is the recommended default.
 
-> **⚠️ Side-effect warning (Codex protocol limitation):** When path 1 fails (not signed in to chatgpt.com / cookies expired / network issue), ai-limit falls back to `codex app-server`. That path sends an `initialize` call, which OpenAI counts as a session start — if the current 5-hour window has already expired, **this triggers a new 5-hour rolling window**. This is an inherent consequence of how the Codex CLI exposes its data; no workaround exists at the tool level.
+The native monitor uses browser observations and local CLI history. Starting a Codex app-server separately can start a new rolling window.
 
 ### Google Gemini / Antigravity
 
@@ -152,7 +153,7 @@ ai-limit reuses local sign-in state already present on your Mac. Gemini App foll
 |------|--------|
 | Monthly AI credits (or legacy premium requests) | GitHub token → `api.github.com/copilot_internal/user` → `quota_snapshots.premium_interactions` |
 
-The token is resolved in the same order Copilot CLI uses: `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, then the `copilot-cli` Keychain entry written by `copilot login`, then `gh auth token`. This is the same internal endpoint the Copilot CLI footer reads; it is not part of the public REST API and may change. Copilot is currently a menu bar app card only.
+The token is resolved in the same order Copilot CLI uses: `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, then the `copilot-cli` Keychain entry written by `copilot login`, then `gh auth token`. This is the same internal endpoint the Copilot CLI footer reads; it is not part of the public REST API and may change.
 
 ### Grok
 
@@ -160,7 +161,7 @@ The token is resolved in the same order Copilot CLI uses: `COPILOT_GITHUB_TOKEN`
 |------|--------|
 | SuperGrok weekly usage pool, reset time, Extra Usage Credits, per-product share | grok.com browser cookies (any Chrome profile) → `grok.com/grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig` (gRPC-web, protobuf) |
 
-This is the request grok.com's own Settings → Usage page makes. Since June 2026 paid plans (SuperGrok, X Premium+) share one compute-based weekly pool across Chat, Imagine, Build, Voice, and API; the reset time is account-specific. It is an internal endpoint and may change. Grok is currently a menu bar app card only.
+This is the request grok.com's own Settings → Usage page makes. Since June 2026 paid plans (SuperGrok, X Premium+) share one compute-based weekly pool across Chat, Imagine, Build, Voice, and API; the reset time is account-specific. It is an internal endpoint and may change.
 
 ## Notes
 
@@ -182,5 +183,3 @@ This is a personal tool maintained on a best-effort basis. Issues and PRs are we
 ## License
 
 Project code: [Apache License 2.0](LICENSE)
-
-Third-party dependency: `browser-cookie3` is licensed under LGPL.

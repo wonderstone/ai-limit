@@ -99,15 +99,15 @@ the latter remains unknown unless the provider supplies it.
 
 Platform storage reads allow at most 64 active data files, 64 MiB total input,
 250,000 records, 64 KiB target values, and 16 MiB decompressed blocks. HTTP
-responses are capped at 1 MiB. Files changed during a read fail closed. The
-vendored CCL helpers retain their MIT notices and have explicit block limits;
-see `ai_limit/_vendor/NOTICE.txt` for pinned sources and local modifications.
+responses are capped at 1 MiB. Files changed during a read fail closed. See `go-core/internal/crypto/LICENSE.ccl` for the CCL license notice.
 
-## Offline preview
+## Native cache bridge
 
-`.venv/bin/python preview_api_credit_widget.py` exports the actual widget rows
-with explicitly synthetic data and no provider refresh. It does not prove a
-live installed app's behavior.
+The signed AppKit application supplies scoped sessions to its bundled Go
+collector through a private pipe. Only projected quota data is written to
+`~/.ai-limit-menubar-cache.json`. The three API-credit records are written
+under `api_credits_v1`, with the legacy Claude projection under
+`claude.api_credit`. The cache keeps per-record observation and check times.
 
 ## Claude cloud-session promotion
 
@@ -128,7 +128,7 @@ the provider's raw amount for diagnostics without claiming it is usable.
 
 ## Sync the figures displayed on the official page
 
-Choose **Sync website readings…** in the Mini menu bar to open the local setup
+Choose **Sync website readings…** in the menu bar to open the local setup
 page. On the bound Chrome profile, refresh the official Grok Usage or OpenAI
 Billing overview, click the saved **Copy quota** bookmark and choose **Import
 copied website reading** in ai-limit. Importing opts that provider into page
@@ -148,7 +148,7 @@ restores the previous collector on the next read.
 
 ### Refresh from the menu bar
 
-The Mini app opens Grok Usage and OpenAI Billing in their bound Chrome profiles
+The installed app opens Grok Usage and OpenAI Billing in their bound Chrome profiles
 on a manual refresh when a matching website snapshot exists. Load the bundled
 `browser/page-refresh` extension once in each profile. Automatic timer ticks
 continue to display the latest verified reading without opening tabs. The local

@@ -25,7 +25,7 @@ It should not automate browser windows in the background. A browser may be opene
 
 ## Shared Browser-Session Pattern
 
-Claude, Codex, and Gemini App fetch usage from internal endpoints. The Go CLI and daemon use explicitly configured session inputs, local CLI observations, and eligible menu bar snapshots. The installed menu bar app may collect those snapshots independently. See the [Go input and fallback rules](../go-core/internal/engine/README.md).
+Claude, Codex, and Gemini App fetch usage from internal endpoints. The Go CLI and daemon use explicitly configured session inputs, local CLI observations, and eligible menu bar snapshots. The installed Swift/AppKit menu bar app passes origin-scoped browser sessions to its Go helper and publishes redacted snapshots. See the [Go input and fallback rules](../go-core/internal/engine/README.md).
 
 For an authorized session, the Go collector requests the provider's usage endpoint and normalizes the result. Expired credentials and missing account access remain visible as provider errors.
 
@@ -74,7 +74,7 @@ The settings/billing page of the Claude Platform console shows a prepaid API cre
 
 Flow:
 
-1. Read Chrome or Firefox cookies for `platform.claude.com`. No `sessionKey` means no console sign-in, which is treated as "nothing to show", not as an error.
+1. Read Chrome or Chrome Canary cookies for the bound `platform.claude.com` profile. No `sessionKey` means no console sign-in, which is treated as "nothing to show", not as an error.
 2. `GET https://platform.claude.com/api/organizations`. The same sign-in lists the claude.ai subscription org (`billing_type: stripe_subscription`) and the API org (`billing_type: prepaid`, capability `api`); only the API org carries a credit balance.
 3. `GET /api/organizations/{orgId}/prepaid/credits`.
 4. Normalize: `balance.money` or `balance.credits` (`{amount_minor, exponent}`) is the balance; the sum of `tranches[] + promo_tranches[]` `granted` amounts is the grant used for the percentage; `next_expires_at` is the expiry.
@@ -261,7 +261,7 @@ Grok quota uses the active `grok.com` browser session and reads the same RPC as 
 
 Flow:
 
-1. Read `grok.com` cookies from each Chrome profile (`Default`, `Profile N`), then Firefox; the first jar holding `sso` / `sso-rw` wins. `browser_cookie3` alone only opens Chrome's Default profile, and grok.com is often signed in under another one.
+1. Read `grok.com` cookies from each Chrome profile (`Default`, `Profile N`), then the default Firefox profile’s live cookie database when Grok is unpinned.
 2. `POST https://grok.com/grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig` with `Content-Type: application/grpc-web+proto`, `X-Grpc-Web: 1`, and an empty request frame (`00 00 00 00 00`).
 3. Unframe the gRPC-web reply (data frame + `0x80` trailer frame); a non-zero `grpc-status` is an error, `7`/`16` meaning the session is not accepted.
 4. Decode `GetGrokCreditsConfigResponse.config` (`GrokCreditsConfig`) with a small built-in protobuf reader:

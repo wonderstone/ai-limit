@@ -18,6 +18,26 @@ func cacheMeta(status string, obs any, age, ttl time.Duration) row {
 	}
 	return m
 }
+func codexWidget(w store.Widget, now time.Time) row {
+	d := obj(w.Data["codex"])
+	const ttl = 300 * time.Second
+	if d["source"] != "web" || d["available"] != true ||
+		store.Bad(d, "error", "error_code", "stale_reason", "keychain_locked", "browser_key_unavailable") ||
+		!store.Fresh(d["observed_at"], now, ttl, 5*time.Second) {
+		return nil
+	}
+	p := model.Project(d, "provider source available observed_at plan 5h_left 5h_reset 7d_left 7d_reset five_hour weekly groups group_count buckets bucket_count primary secondary credits rate_limit_reset_credits limit_id rate_limit_reached_type")
+	p["cache"] = cacheMeta("widget-hit", d["observed_at"], now.Sub(model.Time(d["observed_at"])), ttl)
+	widgetStale(p, d)
+	return p
+}
+func widgetStale(p, d row) {
+	switch d["bridge_error_class"] {
+	case "permission_denied", "upstream_error":
+		p["cache_stale"] = true
+		p["bridge_error_class"] = d["bridge_error_class"]
+	}
+}
 func claudeWidget(d row, now time.Time) row {
 	if d["source"] != "browser" || store.Bad(d, "error", "stale_reason", "keychain_locked", "browser_key_unavailable") {
 		return nil
@@ -86,7 +106,8 @@ func widgetSnapshot(name string, data row, profile string, now time.Time) row {
 	case "claude":
 		p = claudeWidget(d, now)
 	case "grok":
-		if profile == "" || d["profile"] != profile || d["source"] != "grok.com GrokBuildBilling/GetGrokCreditsConfig" || model.Truth(d["page_observed_at"]) || d["window"] != "weekly" || !percent(d["left"]) || !model.Time(d["reset"]).After(now) {
+		matched := d["profile"] == profile && (profile != "" || d["unbound"] == true)
+		if !matched || d["source"] != "grok.com GrokBuildBilling/GetGrokCreditsConfig" || model.Truth(d["page_observed_at"]) || d["window"] != "weekly" || !percent(d["left"]) || !model.Time(d["reset"]).After(now) {
 			return nil
 		}
 		products := []any{}
@@ -103,6 +124,9 @@ func widgetSnapshot(name string, data row, profile string, now time.Time) row {
 		summary := row{"window": "weekly", "product_count": len(products), "remaining_percent": left, "used_percent": 100 - left, "reset_time": d["reset"]}
 		if capCents, ok := model.Number(d["on_demand_cap_cents"]); ok {
 			summary["on_demand_enabled"] = capCents > 0
+		}
+		if prepaid, ok := model.Number(d["prepaid_balance_cents"]); ok {
+			summary["prepaid_balance_usd"] = prepaid / 100
 		}
 		d["summary"] = summary
 		d["reset_time"] = d["reset"]
@@ -151,7 +175,15 @@ func widgetSnapshot(name string, data row, profile string, now time.Time) row {
 		p = Normalize(name, d, Options{}, now)
 	}
 	if p != nil {
+		if name == "grok" {
+			for _, key := range []string{"prepaid_balance_cents", "on_demand_cap_cents", "on_demand_used_cents"} {
+				if n, ok := model.Number(d[key]); ok {
+					p[key] = n
+				}
+			}
+		}
 		p["cache"] = cacheMeta("widget-hit", d["observed_at"], age, ttl)
+		widgetStale(p, d)
 	}
 	return p
 }
@@ -222,7 +254,11 @@ func (e *Engine) resolve(name string, p, data row, now time.Time) row {
 	if use {
 		profile := ""
 		if name == "grok" {
-			profile = e.pages.GrokProfile()
+			var err error
+			profile, err = e.pages.GrokProfile()
+			if err != nil {
+				return p
+			}
 		}
 		if w := widgetSnapshot(name, data, profile, now); w != nil {
 			p = w

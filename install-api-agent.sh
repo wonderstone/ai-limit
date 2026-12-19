@@ -3,9 +3,10 @@
 # (ai-limitd, http://127.0.0.1:17655) running at login.
 #
 #   ./install-api-agent.sh            install (or reinstall) and start
+#   ./install-api-agent.sh --bundled  install both Go commands from the signed app
 #   ./install-api-agent.sh uninstall  stop and remove
 #
-# Build ./cmd/ai-limitd from go-core into ~/.local/bin before installing.
+# For a source install, first build ./cmd/ai-limitd into ~/.local/bin.
 set -euo pipefail
 
 LABEL="com.zhuchenxi.ai-limit-api"
@@ -14,6 +15,32 @@ LOG_DIR="$HOME/Library/Logs/ai-limit"
 DAEMON="$HOME/.local/bin/ai-limitd"
 DOMAIN="gui/$(id -u)"
 
+install_bundled_commands() (
+  set -euo pipefail
+  APP="$(cd "$(dirname "$0")/../.." && pwd)"
+  [[ "$APP" == *.app ]] ||
+    { echo "--bundled must run from ai-limit.app/Contents/Resources." >&2; exit 1; }
+  TEAM_ID="${AI_LIMIT_TEAM_ID:-N86HJH9M97}"
+  [[ "$TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo "Invalid signing Team ID." >&2; exit 1; }
+  REQUIREMENT="identifier \"com.zhuchenxi.ai-limit\" and anchor apple generic and certificate leaf[subject.OU] = \"$TEAM_ID\""
+  codesign --verify --deep --strict -R "=$REQUIREMENT" "$APP"
+
+  BIN_DIR="$HOME/.local/bin"
+  mkdir -p "$BIN_DIR"
+  BIN_STAGE="$(mktemp -d "$BIN_DIR/.ai-limit-install.XXXXXX")"
+  trap 'rm -rf "$BIN_STAGE"' EXIT
+  for command in ai-limit ai-limitd; do
+    [[ ! -d "$BIN_DIR/$command" ]]
+    src="$APP/Contents/Helpers/$command"
+    lipo -verify_arch "$(uname -m)" "$src"
+    install -m 0755 "$src" "$BIN_STAGE/$command"
+  done
+  for command in ai-limit ai-limitd; do
+    mv -f "$BIN_STAGE/$command" "$BIN_DIR/$command"
+  done
+)
+
+(( $# <= 1 )) || { echo "usage: $0 [--bundled|uninstall]" >&2; exit 2; }
 case "${1:-}" in
   uninstall)
     launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
@@ -21,8 +48,9 @@ case "${1:-}" in
     echo "removed $LABEL"
     exit 0
     ;;
+  --bundled) install_bundled_commands ;;
   "") ;;
-  *) echo "usage: $0 [uninstall]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--bundled|uninstall]" >&2; exit 2 ;;
 esac
 
 [[ -x "$DAEMON" ]] || { echo "Go daemon not found: $DAEMON" >&2; exit 1; }

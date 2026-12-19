@@ -75,7 +75,7 @@ func TestHTTP(t *testing.T) {
 		}
 		return v
 	}
-	if p := check(t, "GET", "/health", 200); p["version"] != "0.3.88" || p["build"] != "392" || p["status"] != "ready" {
+	if p := check(t, "GET", "/health", 200); p["version"] != model.Version || p["build"] != model.Build || p["status"] != "ready" {
 		t.Fatal("health")
 	}
 	check(t, "GET", "/page-sync", 200)
