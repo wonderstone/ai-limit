@@ -23,7 +23,11 @@ func menuQuota(w store.Widget, name, pin string, now time.Time) row {
 		if _, ok := model.Number(d["balance_total"]); !ok || d["source"] != "flow.google.com RPC nzlxg" {
 			return nil
 		}
-		return widgetSnapshot(name, w.Data, "", now)
+		p := widgetSnapshot(name, w.Data, "", now)
+		// The primary Flow response omits cache metadata. The separate
+		// permission-error fallback retains its widget-hit marker.
+		delete(p, "cache")
+		return p
 	}
 
 	// The menu bar emits no per-row clock for these two providers. Use

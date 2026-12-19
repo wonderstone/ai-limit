@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build, Apple Team-sign, push, and deploy ai-limit across AirM4 and Mac mini.
+# Build the Go backend and the Team-signed menu bar app for AirM4 and Mac mini.
 # Automatically cleans temporary py2app build/dist directories and verifies live
 # /health + codesign strict parity on both hosts.
 #
@@ -40,8 +40,24 @@ HEAD_SHA=$(git rev-parse --short HEAD)
 echo "==> Releasing ai-limit ${VERSION} (${BUILD}) @ ${HEAD_SHA}"
 
 echo "==> 1. Running full unit + API test suites"
+(cd go-core && go vet ./... && go test -race -count=1 ./...)
 "$AIR_VENV_PY" -m unittest discover -s . -p 'test_*.py'
 "$AIR_VENV_PY" -m unittest ai_limit/api_server_test.py
+
+GO_STAGE=$(mktemp -d -t ai-limit-go-release)
+BUILD_LOG=$(mktemp -t ai-limit-py2app.XXXXXX.log)
+trap 'rm -rf "$GO_STAGE" "$REPO_ROOT/menubar/build" "$REPO_ROOT/menubar/dist" "$BUILD_LOG"' EXIT
+(
+  cd go-core
+  for cmd in ai-limit ai-limitd; do
+    for arch in arm64 amd64; do
+      CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath -o "$GO_STAGE/$cmd-$arch" "./cmd/$cmd"
+    done
+    lipo -create "$GO_STAGE/$cmd-arm64" "$GO_STAGE/$cmd-amd64" -output "$GO_STAGE/$cmd"
+    codesign --force --sign - "$GO_STAGE/$cmd"
+    codesign --verify --strict "$GO_STAGE/$cmd"
+  done
+)
 
 if [[ "$DO_PUSH" -eq 1 ]]; then
   echo "==> 2. Pushing main to origin"
@@ -49,9 +65,6 @@ if [[ "$DO_PUSH" -eq 1 ]]; then
 fi
 
 echo "==> 3. Building & Team-signing ai-limit.app on AirM4"
-BUILD_LOG="$(mktemp -t ai-limit-py2app.XXXXXX.log)"
-trap 'rm -rf "$REPO_ROOT/menubar/build" "$REPO_ROOT/menubar/dist" "$BUILD_LOG"' EXIT
-
 cd "$REPO_ROOT/menubar"
 rm -rf build dist
 "$AIR_VENV_PY" setup.py py2app >"$BUILD_LOG" 2>&1
@@ -66,7 +79,12 @@ ditto dist/ai-limit.app /Applications/ai-limit.app
 codesign --verify --deep --strict /Applications/ai-limit.app
 open -a /Applications/ai-limit.app
 cd "$REPO_ROOT"
-AI_LIMIT_PYTHON="$AIR_VENV_PY" ./install-api-agent.sh
+mkdir -p "$HOME/.local/bin"
+for cmd in ai-limit ai-limitd; do
+  install -m 0755 "$GO_STAGE/$cmd" "$HOME/.local/bin/$cmd.new"
+  mv -f "$HOME/.local/bin/$cmd.new" "$HOME/.local/bin/$cmd"
+done
+./install-api-agent.sh
 
 echo "==> 5. Syncing repo & deploying Team-signed app on ${MINI_HOST}"
 if [[ "$DO_PUSH" -eq 1 ]]; then
@@ -76,7 +94,8 @@ if [[ "$DO_PUSH" -eq 1 ]]; then
     echo "MINI_HEAD=$(git rev-parse --short HEAD)"
   '
 fi
-COPYFILE_DISABLE=1 tar -C "$REPO_ROOT/menubar/dist" -czf - ai-limit.app | ssh "$MINI_HOST" 'set -euo pipefail
+COPYFILE_DISABLE=1 tar -czf - -C "$REPO_ROOT/menubar/dist" ai-limit.app \
+  -C "$GO_STAGE" ai-limit ai-limitd -C "$REPO_ROOT" install-api-agent.sh | ssh "$MINI_HOST" 'set -euo pipefail
   STAGE_DIR="$(mktemp -d /private/tmp/gj-ai-limit-stage.XXXXXX)"
   trap "rm -rf \"$STAGE_DIR\"" EXIT
   tar -C "$STAGE_DIR" -xzf -
@@ -86,8 +105,12 @@ COPYFILE_DISABLE=1 tar -C "$REPO_ROOT/menubar/dist" -czf - ai-limit.app | ssh "$
   ditto "$STAGE_DIR/ai-limit.app" /Applications/ai-limit.app
   codesign --verify --deep --strict /Applications/ai-limit.app
   open -a /Applications/ai-limit.app
-  cd ~/Desktop/ai-limit
-  AI_LIMIT_PYTHON=/Users/mac/Desktop/ai-limit/.venv/bin/python ./install-api-agent.sh
+  mkdir -p "$HOME/.local/bin"
+  for cmd in ai-limit ai-limitd; do
+    install -m 0755 "$STAGE_DIR/$cmd" "$HOME/.local/bin/$cmd.new"
+    mv -f "$HOME/.local/bin/$cmd.new" "$HOME/.local/bin/$cmd"
+  done
+  "$STAGE_DIR/install-api-agent.sh"
 '
 
 echo "==> 6. Pruning untracked historical menubar/dist-* & build-* on AirM4 & ${MINI_HOST} (keep ${KEEP_ROLLBACK_BUILDS})"

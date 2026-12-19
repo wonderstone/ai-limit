@@ -81,8 +81,8 @@ func TestMenuQuotaContract(t *testing.T) {
 		if d["available"] != true || d["observed_at"] != model.ISO(now) {
 			t.Fatal(name, "missing or re-dated observation")
 		}
-		if name == "google_flow" && obj(d["cache"])["status"] != "widget-hit" {
-			t.Fatal("missing Flow cache provenance")
+		if _, hasCache := d["cache"]; name == "google_flow" && hasCache {
+			t.Fatal("primary Flow response includes cache metadata")
 		}
 		compareQuota(t, d, q.Providers[name])
 	}
@@ -100,6 +100,17 @@ func TestMenuQuotaContract(t *testing.T) {
 	}
 	if raw, err := json.Marshal(q); err != nil || strings.Contains(string(raw), "PRIVATE") {
 		t.Fatal("private menu data exposed")
+	}
+}
+
+func TestFlowWidgetFallbackCache(t *testing.T) {
+	now := time.Now()
+	e := New(config(t), Registry{})
+	t.Cleanup(e.Close)
+	d := failure("google_flow", "chrome_cookie_permission_denied")
+	p := e.resolve("google_flow", d, menuFixture(now), now)
+	if p["available"] != true || obj(p["cache"])["status"] != "widget-hit" {
+		t.Fatal("Flow permission-error fallback lost widget provenance")
 	}
 }
 

@@ -221,6 +221,13 @@ func TestWidget(t *testing.T) {
 	if widgetSnapshot("grok", w, "Profile 1", now) != nil || widgetSnapshot("grok", w, "Default", now) == nil {
 		t.Fatal("profile")
 	}
+	for _, tc := range []struct{ cap, enabled any }{{nil, nil}, {0, false}, {100, true}} {
+		g["on_demand_cap_cents"] = tc.cap
+		p := widgetSnapshot("grok", w, "Default", now)
+		if got := obj(p["summary"])["on_demand_enabled"]; got != tc.enabled {
+			t.Errorf("Grok on_demand_cap_cents = %v: got %v, want %v", tc.cap, got, tc.enabled)
+		}
+	}
 	w["gemini"] = row{"available": true, "observed_at": model.ISO(now), "subscription_status": "active", "left": 50}
 	if widgetSnapshot("gemini", w, "", now) == nil || widgetSnapshot("gemini", w, "", now.Add(301*time.Second)) != nil {
 		t.Fatal("age")

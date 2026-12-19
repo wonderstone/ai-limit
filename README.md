@@ -59,56 +59,20 @@ Output language is detected automatically from your system locale.
 
 ![CLI screenshot (Chinese)](docs/screenshot-cli.png)
 
-### Requirements
+### Build and install
 
-- macOS
-- Python 3.10+
-- Chrome or Firefox signed in to [claude.ai](https://claude.ai) (for Claude quota)
-- Chrome or Firefox signed in to [chatgpt.com](https://chatgpt.com) (recommended path for Codex quota)
-- Signed in to Gemini CLI / Antigravity on this Mac (for Google quota)
-- Signed in to Copilot CLI (`copilot login`) or GitHub CLI (`gh auth login`) on this Mac (for GitHub Copilot quota in the menu bar app)
-- Chrome or Firefox signed in to [grok.com](https://grok.com) with a SuperGrok / X Premium+ plan (for Grok quota in the menu bar app; any Chrome profile works)
-- Optional: [Codex CLI](https://developers.openai.com/codex/cli) installed and signed in (fallback when browser cookies are unavailable)
-
-### Usage Prerequisites
-
-ai-limit only reads your existing local Claude / ChatGPT browser session and local usage records. It does not provide subscriptions and does not bypass any quota limits.
-
-- If Claude Code is available and signed in, Claude Code quota is shown.
-- If ChatGPT / Codex is available and signed in, Codex quota is shown.
-- If Gemini CLI / Antigravity is signed in, Google quota is shown.
-- If Copilot CLI or GitHub CLI is signed in, GitHub Copilot monthly AI credits are shown in the menu bar app.
-- If grok.com is signed in, the SuperGrok weekly usage pool (and any Extra Usage Credits) is shown in the menu bar app.
-- Services that are unavailable or not signed in show a ⚠️ warning. You can hide each service from the menu bar app under `Services`.
-- If both services are unavailable, the menu bar shows `ai-limit ⚠️` or the corresponding error state.
-
-### Installation
-
-**1. Clone the repo**
+From the repository root on macOS, with Go 1.25 or later:
 
 ```bash
-git clone https://github.com/zhuchenxi113/ai-limit.git ~/Developer/ai-limit
+mkdir -p "$HOME/.local/bin"
+(
+  cd go-core
+  go build -o "$HOME/.local/bin/ai-limit" ./cmd/ai-limit
+  go build -o "$HOME/.local/bin/ai-limitd" ./cmd/ai-limitd
+)
 ```
 
-**2. Install dependencies**
-
-```bash
-pip install -r requirements.txt
-```
-
-**3. Add an alias**
-
-Add to `~/.zshrc`:
-
-```bash
-alias ai-limit="python3 ~/Developer/ai-limit/usage.py"
-```
-
-Then reload:
-
-```bash
-source ~/.zshrc
-```
+Add `~/.local/bin` to your `PATH` and remove any old `ai-limit` shell alias. See [quota input setup](go-core/internal/engine/README.md) for provider-specific local inputs and menu bar snapshots.
 
 ### Usage
 
@@ -130,14 +94,14 @@ AI_LIMIT_LANG=zh ai-limit   # force Chinese
 
 ### Local JSON API
 
-`ai_limit/api_server.py` serves read-only quota JSON on `127.0.0.1:17655`: `/health`, `/v1/quota` (all providers), and `/v1/quota/{codex,claude,copilot,grok,venice,runninghub,cloudflare}`. RunningHub reads its key from `RUNNINGHUB_API_KEY`, `~/.runninghub_api_key`, `~/.config/ai-limit/runninghub_api_key` or Recut's `~/Desktop/Recut/config/runninghub.env` (the packaged menu bar app usually can't read `~/Desktop`, so keep a copy in `~/.config/ai-limit/runninghub_api_key` for it). To start it at login as a user LaunchAgent (`com.zhuchenxi.ai-limit-api`, logs in `~/Library/Logs/ai-limit/`):
+`~/.local/bin/ai-limitd` serves read-only quota JSON at `http://127.0.0.1:17655/health`, `/v1/quota`, and `/v1/quota/<provider>` (for example, `/v1/quota/google-flow`). The daemon also checks quota periodically and can send macOS notifications. Codex app-server fallback is opt-in per request (`?allow_app_server=1`).
+
+Install the user LaunchAgent `com.zhuchenxi.ai-limit-api` after building the binaries. Logs are in `~/Library/Logs/ai-limit/`.
 
 ```bash
-./install-api-agent.sh            # install / reinstall
-./install-api-agent.sh uninstall  # remove
+./install-api-agent.sh            # install or reinstall
+./install-api-agent.sh uninstall  # remove the agent
 ```
-
-It uses pyenv `3.13.9` by default; set `AI_LIMIT_PYTHON` to use another interpreter. Codex app-server fallback stays opt-in per request (`?allow_app_server=1`).
 
 ## Data Sources
 

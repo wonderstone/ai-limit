@@ -100,7 +100,11 @@ func widgetSnapshot(name string, data row, profile string, now time.Time) row {
 			}
 		}
 		left, _ := model.Number(d["left"])
-		d["summary"] = row{"window": "weekly", "product_count": len(products), "remaining_percent": left, "used_percent": 100 - left, "reset_time": d["reset"]}
+		summary := row{"window": "weekly", "product_count": len(products), "remaining_percent": left, "used_percent": 100 - left, "reset_time": d["reset"]}
+		if capCents, ok := model.Number(d["on_demand_cap_cents"]); ok {
+			summary["on_demand_enabled"] = capCents > 0
+		}
+		d["summary"] = summary
 		d["reset_time"] = d["reset"]
 		d["products"] = products
 		delete(d, "page_snapshot")

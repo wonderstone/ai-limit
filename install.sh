@@ -5,8 +5,8 @@
 #   # 安装菜单栏 App（默认，含开机自启）
 #   curl -fsSL https://raw.githubusercontent.com/zhuchenxi113/ai-limit/main/install.sh | bash
 #
-#   # 安装后台守护进程（无菜单栏，仅通知 + 日志）
-#   curl -fsSL https://raw.githubusercontent.com/zhuchenxi113/ai-limit/main/install.sh | bash -s -- --daemon
+#   # 从当前仓库安装 Go 后台服务（先按 README 构建）
+#   ./install.sh --daemon
 #
 #   # 卸载
 #   curl -fsSL https://raw.githubusercontent.com/zhuchenxi113/ai-limit/main/install.sh | bash -s -- --uninstall
@@ -22,6 +22,8 @@ LAUNCH_AGENT_LABEL="com.zhuchenxi.ai-limit"
 LAUNCH_AGENT_PLIST="$HOME/Library/LaunchAgents/${LAUNCH_AGENT_LABEL}.plist"
 DAEMON_LABEL="com.zhuchenxi.ai-limit-daemon"
 DAEMON_PLIST="$HOME/Library/LaunchAgents/${DAEMON_LABEL}.plist"
+API_LABEL="com.zhuchenxi.ai-limit-api"
+API_PLIST="$HOME/Library/LaunchAgents/${API_LABEL}.plist"
 MODE="${1:-app}"   # app | daemon | uninstall
 
 # ── 颜色输出 ────────────────────────────────────────────────────────────────
@@ -56,6 +58,11 @@ if [[ "$MODE" == "--uninstall" ]]; then
   fi
   rm -f "$DAEMON_PLIST"
 
+  if launchctl print "gui/$(id -u)/${API_LABEL}" &>/dev/null; then
+    launchctl bootout "gui/$(id -u)/${API_LABEL}" 2>/dev/null || true
+  fi
+  rm -f "$API_PLIST"
+
   # 删除 App
   if [[ -d "${INSTALL_DIR}/${APP_NAME}" ]]; then
     rm -rf "${INSTALL_DIR}/${APP_NAME}"
@@ -74,73 +81,10 @@ fi
 
 # ── 守护进程模式 ─────────────────────────────────────────────────────────────
 if [[ "$MODE" == "--daemon" ]]; then
-  info "安装后台守护进程…"
-
-  # 检查 Python 环境
-  if ! command -v python3 &>/dev/null; then
-    die "未找到 python3，请先安装 Python 3.10+"
-  fi
-
-  # 安装/升级依赖
-  info "安装依赖…"
-  pip3 install --quiet --upgrade browser-cookie3 2>/dev/null || \
-    die "browser-cookie3 安装失败，请检查 pip3 和网络"
-
-  # 下载完整包到 ~/.ai-limit/
-  REPO_DIR="$HOME/.ai-limit"
-  mkdir -p "$REPO_DIR/ai_limit"
-
-  BASE_URL="https://raw.githubusercontent.com/${REPO}/main"
-  info "下载 ai-limit 模块…"
-  for f in __init__.py daemon.py providers.py i18n.py; do
-    curl -fsSL "$BASE_URL/ai_limit/$f" -o "$REPO_DIR/ai_limit/$f" || die "下载 ai_limit/$f 失败"
-  done
-  curl -fsSL "$BASE_URL/usage.py" -o "$REPO_DIR/usage.py" || die "下载 usage.py 失败"
-
-  PYTHON_PATH="$(command -v python3)"
-  mkdir -p "$HOME/Library/LaunchAgents"
-
-  cat > "$DAEMON_PLIST" << PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>com.zhuchenxi.ai-limit-daemon</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>$PYTHON_PATH</string>
-        <string>-m</string>
-        <string>ai_limit.daemon</string>
-    </array>
-    <key>WorkingDirectory</key>
-    <string>$REPO_DIR</string>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>StandardOutPath</key>
-    <string>$HOME/.ai-limit-daemon.log</string>
-    <key>StandardErrorPath</key>
-    <string>$HOME/.ai-limit-daemon.log</string>
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>PATH</key>
-        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
-    </dict>
-</dict>
-</plist>
-PLIST
-
-  launchctl bootstrap "gui/$(id -u)" "$DAEMON_PLIST" 2>/dev/null || \
-    die "launchctl bootstrap 失败，请手动执行: launchctl bootstrap gui/$(id -u) $DAEMON_PLIST"
-
-  ok "守护进程已安装并启动"
-  printf "\n"
-  info "日志: $HOME/.ai-limit-daemon.log"
-  info "停止: launchctl bootout gui/$(id -u)/${DAEMON_LABEL}"
-  info "卸载: curl -fsSL https://raw.githubusercontent.com/zhuchenxi113/ai-limit/main/install.sh | bash -s -- --uninstall"
-  exit 0
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-./install.sh}")" && pwd)"
+  API_INSTALLER="$SCRIPT_DIR/install-api-agent.sh"
+  [[ -x "$API_INSTALLER" ]] || die "请从 ai-limit 仓库按 README 构建 Go 命令，再运行 ./install.sh --daemon"
+  exec "$API_INSTALLER"
 fi
 
 # ── 菜单栏 App 模式（默认）───────────────────────────────────────────────────
