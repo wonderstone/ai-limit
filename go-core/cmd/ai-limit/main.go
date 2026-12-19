@@ -253,6 +253,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer, color bool) 
 	all := flags.Bool("all", false, r.t("统计全部历史（忽略 --days）", "show all history (overrides --days)"))
 	detail := flags.Bool("detail", false, r.t("展示每个模型的详细 token 统计", "show per-model token breakdown"))
 	asJSON := flags.Bool("json", false, r.t("输出额度 JSON", "output the quota JSON response"))
+	localOnly := flags.Bool("local-only", false, "use local observations without live collectors")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -272,7 +273,11 @@ func run(ctx context.Context, args []string, out, stderr io.Writer, color bool) 
 	if cfg.Home == "" {
 		return 1
 	}
-	e := engine.New(cfg, engine.LocalRegistry(cfg))
+	registry := engine.NewLiveRegistry
+	if *localOnly {
+		registry = engine.LocalRegistry
+	}
+	e := engine.New(cfg, registry(cfg))
 	defer e.Close()
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()

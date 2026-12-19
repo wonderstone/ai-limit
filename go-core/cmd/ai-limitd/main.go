@@ -58,6 +58,8 @@ func serve(parent context.Context, args []string, listen func(string, string) (n
 	flags.StringVar(&addr, "host", addr, "loopback address")
 	flags.IntVar(&port, "port", port, "listening port")
 	interval := flags.Duration("interval", daemon.Interval, "refresh interval")
+	shadow := flags.Bool("shadow", false, "serve on demand without notifications, daemon state or disk cache writes")
+	localOnly := flags.Bool("local-only", false, "use local observations without live collectors")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -69,10 +71,15 @@ func serve(parent context.Context, args []string, listen func(string, string) (n
 		return err
 	}
 	cfg := engine.DefaultConfig()
+	cfg.ReadOnly = *shadow
 	if cfg.Home == "" {
 		return errors.New("home directory unavailable")
 	}
-	e := engine.New(cfg, engine.LocalRegistry(cfg))
+	registry := engine.NewLiveRegistry
+	if *localOnly {
+		registry = engine.LocalRegistry
+	}
+	e := engine.New(cfg, registry(cfg))
 	defer e.Close()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -85,7 +92,11 @@ func serve(parent context.Context, args []string, listen func(string, string) (n
 	worker := daemon.Runner{Home: cfg.Home, Source: e, Notify: daemon.Notify, Interval: *interval}
 	apiDone, workerDone := make(chan error, 1), make(chan error, 1)
 	go func() { apiDone <- srv.Serve(l) }()
-	go func() { workerDone <- worker.Run(ctx) }()
+	if *shadow {
+		workerDone = nil
+	} else {
+		go func() { workerDone <- worker.Run(ctx) }()
+	}
 	fmt.Printf("ai-limit local API listening on http://%s\n", l.Addr())
 	select {
 	case <-ctx.Done():

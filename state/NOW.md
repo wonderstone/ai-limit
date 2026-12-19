@@ -1,6 +1,6 @@
 # 此刻
 
-更新：2026-12-17 15:28 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-20 07:43 NZDT（Jade · air-codex-ailimit-go-wire）
 
 ## 一句话现状
 
@@ -12,7 +12,7 @@ Air / Mini 与 `origin/main` 对齐并运行 Team 固定签名的 0.3.88（392�
 
 ## 进行中
 
-- 无
+- #24 `go-core/` 已合并 A 和 B（`68f031c`），本工作树已接入真实采集器和 11 路影子对照。12 包竞态测试通过（137 个顶层测试），vet 与无 CGO 构建通过。沙箱拒绝监听本机端口，已用内存 HTTP 验证，待 Air 实机对照，见 `go-core/internal/engine/README.md`。
 
 ## 等你拍板
 

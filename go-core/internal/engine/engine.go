@@ -18,6 +18,7 @@ import (
 )
 
 type Config struct {
+	ReadOnly                                  bool // Do not update the shared Codex disk cache during shadow comparisons.
 	Home, ConfigDir, WidgetPath, CodexPath    string
 	Deadline, ProviderTimeout, CreditsTimeout time.Duration
 	CacheTTL, StaleTTL, EvictAfter            time.Duration
@@ -215,17 +216,37 @@ func (e *Engine) collect(ctx context.Context, name string, o Options, w store.Wi
 	}
 	return p
 }
-func missing(name string) row {
-	msg := map[string]string{"google_flow": "No Google cookies for flow.google.com in Chrome", "gemini": "No Google cookies for gemini.google.com in Chrome", "venice": "Venice API key not found. Set VENICE_API_KEY or ~/.venice_api_key", "runninghub": "RunningHub API key not found. Set RUNNINGHUB_API_KEY or ~/.runninghub_api_key", "cloudflare": "no Cloudflare session"}[name]
+func localized(en, zh string) string {
 	if model.Lang() == "zh" {
-		if name == "venice" {
-			msg = "未找到 Venice API Key，请设置 VENICE_API_KEY 或 ~/.venice_api_key"
-		}
-		if name == "runninghub" {
-			msg = "未找到 RunningHub API Key，请设置 RUNNINGHUB_API_KEY 或 ~/.runninghub_api_key"
-		}
+		return zh
 	}
-	return failure(name, or(msg, "collector unavailable"))
+	return en
+}
+func missing(name string) row {
+	var msg string
+	switch name {
+	case "claude":
+		msg = localized("No Claude browser session found; please sign in at claude.ai", "未找到有效的 Claude 浏览器登录，请先打开 claude.ai 登录")
+	case "copilot":
+		msg = localized("GitHub Copilot sign-in not found. Run copilot login or gh auth login first", "未找到 GitHub Copilot 登录态，请先运行 copilot login 或 gh auth login")
+	case "grok":
+		msg = localized("grok.com sign-in cookies not found; sign in to grok.com in your browser", "未找到 grok.com 登录 cookie，请先在浏览器登录 grok.com")
+	case "cloudflare":
+		msg = localized("Cloudflare sign-in cookies not found; sign in to dash.cloudflare.com in Chrome", "未找到 Cloudflare 登录 cookie，请先在 Chrome 登录 dash.cloudflare.com")
+	case "google_flow":
+		msg = "No Google cookies for flow.google.com in Chrome"
+	case "gemini":
+		p := failure(name, "No Google cookies for gemini.google.com in Chrome")
+		p["error_code"] = "gemini_session_missing"
+		return p
+	case "venice":
+		msg = localized("Venice API key not found. Set VENICE_API_KEY or ~/.venice_api_key", "未找到 Venice API Key，请设置 VENICE_API_KEY 或 ~/.venice_api_key")
+	case "runninghub":
+		msg = localized("RunningHub API key not found. Set RUNNINGHUB_API_KEY or ~/.runninghub_api_key", "未找到 RunningHub API Key，请设置 RUNNINGHUB_API_KEY 或 ~/.runninghub_api_key")
+	default:
+		msg = "collector unavailable"
+	}
+	return failure(name, msg)
 }
 func (e *Engine) cachedCodex(allow bool, now time.Time) row {
 	e.mu.Lock()
@@ -262,7 +283,7 @@ func (e *Engine) saveCodex(p row, allow bool, now time.Time) {
 	e.mu.Lock()
 	e.codex[allow] = entry[row]{now, p}
 	e.mu.Unlock()
-	if p["available"] == true {
+	if !e.cfg.ReadOnly && p["available"] == true {
 		_ = store.WriteJSON(e.cfg.CodexPath, model.DiskCache{CachedAt: float64(now.UnixMicro()) / 1e6, Payload: p})
 	}
 }

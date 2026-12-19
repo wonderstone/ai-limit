@@ -57,23 +57,22 @@ func normalizeDomain(s string) string {
 	return strings.TrimLeft(strings.ToLower(strings.TrimSpace(s)), ".")
 }
 
-// Select enforces all required groups, ignoring expired entries and empty
-// authentication values. The output retains the original host and path scopes.
-func (p CookiePolicy) Select(profile, domain string, jar []*http.Cookie, now time.Time) ([]http.Cookie, error) {
+// RuleFor checks the export allowlist before the caller opens a cookie file.
+func (p CookiePolicy) RuleFor(profile, domain string) (CookieRule, error) {
 	domain = normalizeDomain(domain)
 	profile = normalizeProfile(profile)
 	if domain == "" || !slices.ContainsFunc(p.Domains, func(s string) bool { return normalizeDomain(s) == domain }) {
-		return nil, errors.New("domain_not_allowlisted")
+		return CookieRule{}, errors.New("domain_not_allowlisted")
 	}
 	if !profilePattern.MatchString(profile) || !slices.ContainsFunc(p.Profiles, func(s string) bool { return normalizeProfile(s) == profile }) {
-		return nil, errors.New("profile_not_allowlisted")
+		return CookieRule{}, errors.New("profile_not_allowlisted")
 	}
 	var rule CookieRule
 	ok := false
 	for key, candidate := range p.Rules {
 		if normalizeDomain(key) == domain {
 			if ok {
-				return nil, errors.New("config_unreadable")
+				return CookieRule{}, errors.New("config_unreadable")
 			}
 			rule, ok = candidate, true
 		}
@@ -83,13 +82,24 @@ func (p CookiePolicy) Select(profile, domain string, jar []*http.Cookie, now tim
 	}
 	invalid := errors.New("domain_has_no_auth_rule")
 	if rule.MinCookies < 0 || len(rule.RequiredAny) == 0 {
-		return nil, invalid
+		return CookieRule{}, invalid
 	}
 	for _, group := range rule.RequiredAny {
 		if len(group) == 0 || slices.ContainsFunc(group, func(v string) bool { return strings.TrimSpace(v) == "" }) {
-			return nil, invalid
+			return CookieRule{}, invalid
 		}
 	}
+	return rule, nil
+}
+
+// Select enforces all required groups, ignoring expired entries and empty
+// authentication values. The output retains the original host and path scopes.
+func (p CookiePolicy) Select(profile, domain string, jar []*http.Cookie, now time.Time) ([]http.Cookie, error) {
+	rule, err := p.RuleFor(profile, domain)
+	if err != nil {
+		return nil, err
+	}
+	domain = normalizeDomain(domain)
 	var out []http.Cookie
 	present := map[string]bool{}
 	for _, c := range jar {

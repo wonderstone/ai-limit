@@ -32,7 +32,7 @@ func TestCLI(t *testing.T) {
 	var buf bytes.Buffer
 	invoke := func(args ...string) string {
 		buf.Reset()
-		if run(t.Context(), args, &buf, io.Discard, false) != 0 {
+		if run(t.Context(), append([]string{"--local-only"}, args...), &buf, io.Discard, false) != 0 {
 			t.Fatal("nonzero exit")
 		}
 		if strings.Contains(buf.String(), "SECRET") {

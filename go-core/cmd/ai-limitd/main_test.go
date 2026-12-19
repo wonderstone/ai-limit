@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,7 +43,7 @@ func TestSignals(t *testing.T) {
 	if os.Getenv("AILIMIT_SIGNAL_CHILD") == "1" {
 		ctx, cancel := signalContext()
 		defer cancel()
-		err := serve(ctx, []string{"--host", "127.0.0.1", "--port", "0"}, func(string, string) (net.Listener, error) { return &idleListener{closed: make(chan struct{})}, nil })
+		err := serve(ctx, []string{"--local-only", "--host", "127.0.0.1", "--port", "0"}, func(string, string) (net.Listener, error) { return &idleListener{closed: make(chan struct{})}, nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,5 +83,67 @@ func TestSignals(t *testing.T) {
 				t.Fatal("PID leaked")
 			}
 		})
+	}
+}
+
+// Simulate a loopback peer without opening a port. Exercise the actual HTTP
+// server and its shutdown path with no background worker.
+type localConn struct{ net.Conn }
+
+func (localConn) RemoteAddr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1} }
+
+type singleListener struct {
+	*idleListener
+	conn net.Conn
+}
+
+func (l *singleListener) Accept() (net.Conn, error) {
+	if l.conn == nil {
+		return l.idleListener.Accept()
+	}
+	c := l.conn
+	l.conn = nil
+	return localConn{c}, nil
+}
+
+func TestShadow(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("AI_LIMIT_LANG", "en")
+	t.Setenv("AI_LIMIT_API_PORT", "0")
+	t.Setenv("AI_LIMIT_API_HOST", "127.0.0.1")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	client.SetDeadline(time.Now().Add(4 * time.Second))
+	done := make(chan error, 1)
+	go func() {
+		done <- serve(ctx, []string{"--shadow"}, func(string, string) (net.Listener, error) {
+			return &singleListener{&idleListener{closed: make(chan struct{})}, server}, nil
+		})
+	}()
+	req, _ := http.NewRequest("GET", "http://127.0.0.1/quota/claude", nil)
+	req.Close = true
+	if err := req.Write(client); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(client), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var p map[string]any
+	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&p) != nil || p["error_class"] != "not_logged_in" {
+		t.Fatal("shadow did not serve live missing-auth response")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if files, err := os.ReadDir(home); err != nil || len(files) != 0 {
+		t.Fatal("shadow wrote daemon state")
 	}
 }
