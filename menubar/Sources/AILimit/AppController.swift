@@ -1,12 +1,11 @@
 import AppKit
 
 @MainActor
-final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private let api = QuotaAPI()
     private let browserBridge = BrowserBridge()
-    private let menuSurface = QuotaSurface()
     private let dashboardSurface = QuotaSurface()
-    private let popover = NSPopover()
+    private let statusMenu = NSMenu()
     private var statusItem: NSStatusItem?
     private var dashboard: NSPanel?
     private var settings: NSWindow?
@@ -44,14 +43,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem = item
         if let button = item.button {
-            button.target = self
-            button.action = #selector(toggleMenu)
-            button.image = NSImage(systemSymbolName: "chart.bar.xaxis", accessibilityDescription: "ai-limit")
-            button.imagePosition = .imageLeading
+            let symbol = NSImage(systemSymbolName: "gauge.with.dots.needle.67percent", accessibilityDescription: "AI Limit")
+                ?? NSImage(systemSymbolName: "gauge", accessibilityDescription: "AI Limit")
+            if let symbol {
+                let configuration = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+                let icon = symbol.withSymbolConfiguration(configuration) ?? symbol
+                icon.isTemplate = true
+                button.image = icon
+                button.imagePosition = .imageOnly
+            } else {
+                button.title = "AI"
+            }
         }
-        popover.behavior = .transient
-        popover.contentSize = NSSize(width: 400, height: 564)
-        popover.contentViewController = menuSurface
+        statusMenu.delegate = self
+        item.menu = statusMenu
         render()
         if preferences.openDashboard { showDashboard(activate: false) }
         refresh()
@@ -73,10 +78,34 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    @objc private func toggleMenu() {
-        if popover.isShown { popover.performClose(nil); return }
-        guard let button = statusItem?.button else { return }
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === statusMenu else { return }
+        ClassicMenu(preferences: preferences, quota: quota, status: readingStatus,
+                    apiUnavailable: apiUnavailable, pageFailures: pageFailures,
+                    dashboardVisible: dashboard?.isVisible == true,
+                    loginAvailable: LoginItem.available, loginEnabled: LoginItem.enabled)
+            .populate(menu) { [weak self] command in self?.perform(command) }
+    }
+
+    private func perform(_ command: ClassicMenu.Command) {
+        switch command {
+        case .dashboard:
+            if dashboard?.isVisible == true { dashboard?.close() }
+            else { showDashboard() }
+        case .refresh: refresh(.manual)
+        case .pageSync: openPageSync()
+        case .importReading: importReading()
+        case .period(let period): preferences.period = period
+        case .language(let language): preferences.language = language
+        case .service(let provider): preferences.set(provider, visible: !preferences.includes(provider))
+        case .credit(let billing): preferences.set(billing, visible: !preferences.includes(billing))
+        case .login: setLoginItem(!LoginItem.enabled)
+        case .open(let url): NSWorkspace.shared.open(url)
+        case .settings: showSettings()
+        case .quit: NSApp.terminate(nil)
+        }
+        render()
+        renderSettings()
     }
 
     private func refresh(_ mode: Refresh = .automatic) {
@@ -113,41 +142,32 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         render()
     }
 
-    private func render() {
-        let updating = updateTask != nil
-        let status: String
+    private var readingStatus: String {
         if apiUnavailable {
-            status = quota == nil
+            return quota == nil
                 ? labels("Go backend unavailable · 127.0.0.1:17655", "Go 后台未连接 · 127.0.0.1:17655")
                 : labels("Go backend unavailable · showing last readings", "Go 后台未连接 · 显示上次读数")
-        } else if updating {
-            status = labels("Refreshing quota…", "正在刷新额度…")
+        } else if updateTask != nil {
+            return labels("Refreshing quota…", "正在刷新额度…")
         } else if bridgeUnavailable {
-            status = labels("Browser refresh unavailable · showing API readings", "浏览器刷新失败 · 显示 API 读数")
-        } else if let time = quota?.generatedAt.flatMap({ labels.date(.string($0)) }) {
-            status = labels("Updated \(time)", "更新于 \(time)")
+            return labels("Browser refresh unavailable · showing API readings", "浏览器刷新失败 · 显示 API 读数")
+        } else if let time = quota?.generatedAt.flatMap({ JSONValue.string($0).date }) {
+            let clock = time.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits).locale(Locale(identifier: "en_GB")))
+            return labels("Last refresh: \(clock)", "上次刷新: \(clock)")
         } else {
-            status = labels("Connecting to the Go backend…", "正在连接 Go 后台…")
+            return labels("Connecting to the Go backend…", "正在连接 Go 后台…")
         }
+    }
+
+    private func render() {
+        let status = readingStatus
         statusItem?.button?.toolTip = "ai-limit — \(status)"
         statusItem?.button?.setAccessibilityLabel("ai-limit — \(status)")
-        let percentage = statusPercent()
-        statusItem?.button?.title = percentage.map { " \(labels.number($0))%" } ?? ""
         backendStatusLabel?.stringValue = backendDescription()
-        render(surface: menuSurface, compact: true, status: status)
-        if dashboard != nil { render(surface: dashboardSurface, compact: false, status: status) }
+        if dashboard != nil { renderDashboard(status: status) }
     }
 
-    private func statusPercent() -> Double? {
-        guard !apiUnavailable, let quota else { return nil }
-        return [Provider.claude, .codex].filter { preferences.includes($0) }.compactMap { provider in
-            guard let reading = quota.providers[provider.rawValue], !presentation.isStale(reading),
-                  reading.flag("available") else { return nil }
-            return presentation.provider(provider, reading).first?.percent
-        }.min()
-    }
-
-    private func render(surface: QuotaSurface, compact: Bool, status: String) {
+    private func renderDashboard(status: String) {
         let refreshButton = ActionButton(labels("Refresh", "刷新"), systemImage: "arrow.clockwise") { [weak self] _ in
             self?.refresh(.manual)
         }
@@ -157,14 +177,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let page = ActionButton(labels("Sync website readings", "同步官网读数")) { [weak self] _ in self?.openPageSync() }
         let quit = ActionButton(labels("Quit", "退出")) { _ in NSApp.terminate(nil) }
-        var footer: [NSView] = [page]
-        if compact {
-            footer.append(ActionButton(labels("Dashboard", "额度面板")) { [weak self] _ in
-                self?.showDashboard()
-            })
-        }
-        footer.append(NSView())
-        footer.append(quit)
 
         var cards: [NSView] = []
         if let summary = routing.summary(labels) {
@@ -173,7 +185,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let quota {
             let providerCards = Provider.allCases.compactMap { item -> NSView? in
                 guard preferences.includes(item), let row = quota.providers[item.rawValue] else { return nil }
-                return providerCard(item, row, compact: compact)
+                return providerCard(item, row)
             }
             if !providerCards.isEmpty {
                 cards.append(label(labels("Provider quotas", "服务额度"), size: 11, weight: .semibold,
@@ -182,7 +194,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             let creditCards = Billing.allCases.compactMap { item -> NSView? in
                 guard preferences.includes(item), let row = quota.apiCredits.providers[item.rawValue] else { return nil }
-                return creditCard(item, row, compact: compact)
+                return creditCard(item, row)
             }
             if !creditCards.isEmpty {
                 cards.append(label(labels("API credit balances", "API 额度余额"), size: 11, weight: .semibold,
@@ -202,11 +214,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
             }
         }
-        surface.update(title: compact ? "ai-limit" : labels("Quota dashboard", "额度面板"),
-                       message: status, actions: [refreshButton, settingsButton], cards: cards, footerActions: footer)
+        dashboardSurface.update(title: labels("Quota dashboard", "额度面板"), message: status,
+                                actions: [refreshButton, settingsButton], cards: cards, footerActions: [page, NSView(), quit])
     }
 
-    private func providerCard(_ provider: Provider, _ reading: Record, compact: Bool) -> NSView {
+    private func providerCard(_ provider: Provider, _ reading: Record) -> NSView {
         let pageFailed = provider == .grok && pageFailures.contains(provider.rawValue)
         let stale = pageFailed || apiUnavailable || presentation.isStale(reading)
         let lines = presentation.provider(provider, reading)
@@ -216,26 +228,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             : presentation.note(reading) ?? (lines.isEmpty ? labels("No quota reported", "暂无额度读数") : nil)
         var actions: [NSView] = []
         if let url = provider.dashboard {
-            actions.append(ActionButton(compact ? labels("Open", "打开") : labels("Provider", "官网")) { _ in
+            actions.append(ActionButton(labels("Provider", "官网")) { _ in
                 NSWorkspace.shared.open(url)
             })
         }
-        if !compact, let endpoint = provider.endpoint {
+        if let endpoint = provider.endpoint {
             actions.append(ActionButton(labels("Check", "核对")) { [weak self] _ in
                 self?.showDetail(provider, endpoint: endpoint)
             })
         }
-        let rows = compact ? Array(lines.prefix(1)) : lines
-        return quotaCard(title: provider.name, subtitle: active, lines: rows, notice: note, stale: stale, actions: actions)
+        return quotaCard(title: provider.name, subtitle: active, lines: lines, notice: note, stale: stale, actions: actions)
     }
 
-    private func creditCard(_ billing: Billing, _ reading: Record, compact: Bool) -> NSView {
+    private func creditCard(_ billing: Billing, _ reading: Record) -> NSView {
         let pageFailed = billing == .openai && pageFailures.contains(billing.rawValue)
         let stale = pageFailed || apiUnavailable || presentation.isStale(reading)
         let lines = presentation.credit(reading)
         let account = reading.object("organization_identity").text("name")
         let subtitle = stale ? labels("Stale", "旧数据") : account
-        return quotaCard(title: billing.name, subtitle: subtitle, lines: compact ? Array(lines.prefix(1)) : lines,
+        return quotaCard(title: billing.name, subtitle: subtitle, lines: lines,
                          notice: pageFailed ? pageFailureNote(reading) : presentation.note(reading), stale: stale,
                          actions: [ActionButton(labels("Billing", "账单")) { _ in NSWorkspace.shared.open(billing.url) }])
     }
@@ -247,7 +258,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func showDashboard(activate: Bool = true) {
-        popover.performClose(nil)
         if dashboard == nil {
             let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 650),
                                 styleMask: [.titled, .closable, .resizable, .miniaturizable],
@@ -291,7 +301,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let reading = try await api.provider(endpoint)
                 let details = [reading.text("source"), labels.date(reading["observed_at"])].compactMap { $0 }
                 surface.update(title: provider.name, message: details.joined(separator: " · "),
-                               actions: [], cards: [providerCard(provider, reading, compact: false)], footerActions: [])
+                               actions: [], cards: [providerCard(provider, reading)], footerActions: [])
             } catch {
                 surface.update(title: provider.name, message: labels("Provider query failed", "服务查询失败"),
                                actions: [], cards: [], footerActions: [])
@@ -302,7 +312,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func openPageSync() { NSWorkspace.shared.open(api.base.appending(path: "page-sync")) }
 
     private func showSettings() {
-        popover.performClose(nil)
         if settings == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 548),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -339,16 +348,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             radio(labels("5 hours", "5 小时"), selected: preferences.period == "5h") { $0.preferences.period = "5h" },
             radio(labels("7 days", "7 天"), selected: preferences.period == "7d") { $0.preferences.period = "7d" }]))
         let login = ActionButton(labels("Launch at login", "登录时启动"), kind: .switch) { [weak self] sender in
-            let enabled = sender.state == .on
-            Task { [weak self] in
-                sender.isEnabled = false
-                do {
-                    try await Task.detached(priority: .utility) { try LoginItem.set(enabled) }.value
-                } catch {
-                    self?.alert(self?.labels("Could not change launch at login", "无法更改登录启动") ?? "")
-                }
-                self?.renderSettings()
-            }
+            sender.isEnabled = false
+            self?.setLoginItem(sender.state == .on)
         }
         login.isEnabled = LoginItem.available
         login.state = LoginItem.enabled ? .on : .off
@@ -404,6 +405,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let bridge = health?.widgetBridge?.text("status")
         let backendInfo = [daemon, bridge.map { labels("Browser bridge \($0)", "浏览器桥接 \($0)") }]
         return backendInfo.compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func setLoginItem(_ enabled: Bool) {
+        Task {
+            do {
+                try await Task.detached(priority: .utility) { try LoginItem.set(enabled) }.value
+            } catch {
+                alert(labels("Could not change launch at login", "无法更改登录启动"))
+            }
+            renderSettings()
+        }
     }
 
     private func radio(_ title: String, selected: Bool, action: @escaping (AppController) -> Void) -> ActionButton {
