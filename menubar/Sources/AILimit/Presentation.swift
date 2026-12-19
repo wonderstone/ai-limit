@@ -38,6 +38,12 @@ struct ReadingPresentation {
     let labels: Labels
     let period: String
 
+    /// Drops empty secondary currencies; an account with no funds keeps its first line.
+    static func visibleBalances(_ balances: [Record]) -> [Record] {
+        let funded = balances.filter { ($0.number("total_balance") ?? 0) != 0 }
+        return funded.isEmpty ? Array(balances.prefix(1)) : funded
+    }
+
     func isStale(_ reading: Record) -> Bool {
         let status = reading.text("status") ?? reading.object("cache").text("status")
         return status?.contains("stale") == true || reading.flag("cache_stale")
@@ -127,7 +133,7 @@ struct ReadingPresentation {
                 count(labels("Monthly allowance", "月度额度"), reading.number("monthly_allowance")),
             ]
         case .deepseek:
-            rows += reading.list("balances").flatMap { balance in
+            rows += Self.visibleBalances(reading.list("balances")).flatMap { balance in
                 [
                     amount(totalName, balance.number("total_balance"), balance.text("currency")),
                     amount(labels("Top-up", "充值"), balance.number("topped_up_balance"), balance.text("currency")),
@@ -159,8 +165,17 @@ struct ReadingPresentation {
             rows += balances.list("providers").compactMap { item in
                 guard item.flag("configured"), let name = item.text("display_name") else { return nil }
                 let balance = item.object("balance")
-                return amount(name, balance.number("amount"), balance.text("currency"))
+                let warned = ["warning", "critical"].contains(item.text("warning_level") ?? "")
+                let warning = warned ? item.text("warning_message") : nil
+                let cost = balance.object("breakdown")
+                if cost.text("financial_metric_type") == "cost", let total = cost.number("display_amount") {
+                    let value = labels.amount(total, cost.text("display_currency") ?? "USD")
+                    return QuotaLine(label: name, value: labels("Spend \(value)", "消耗 \(value)"), detail: warning)
+                }
+                var line = amount(name, balance.number("amount"), balance.text("currency"))
                     ?? QuotaLine(label: name, value: balance.text("message") ?? labels("Unavailable", "不可用"))
+                line.detail = warning
+                return line
             }
         }
         rows.append(tranche(reading.object("next_expiring_tranche"), currency: nil))

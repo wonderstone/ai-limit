@@ -13,7 +13,7 @@ private let dashboardFixture = """
     ]},
     "gemini":{"buckets":[{"window":"current","remaining_percent":90},{"window":"weekly","remaining_percent":72}]},
     "google_flow":{"balance_total":2500},
-    "deepseek":{"balances":[{"currency":"CNY","total_balance":"13.88"}]},
+    "deepseek":{"balances":[{"currency":"USD","total_balance":"0.00"},{"currency":"CNY","total_balance":"13.88"}]},
     "cloudflare":{"total_usd":25},
     "copilot":{"subscription_status":"free","buckets":[
       {"bucket_id":"chat","remaining_percent":19,"remaining":9,"entitlement":50},
@@ -24,7 +24,24 @@ private let dashboardFixture = """
              "next_expiring_tranche":{"remaining":300,"urgency":"normal"}}},
     "venice":{"total_usd":21.28},
     "runninghub":{"remain_points":45244.69,"remain_money":23,"currency":"CNY"},
-    "grok":{"summary":{"remaining_percent":91,"window":"weekly"}}
+    "grok":{"summary":{"remaining_percent":91,"window":"weekly"}},
+    "llm_api":{"available":true,"balances":{"providers":[
+      {"provider_profile_id":"openai","display_name":"OpenAI","configured":true,"warning_level":"info",
+       "warning_message":"OpenAI cost since cycle start","balance":{"status":"ok","currency":"USD","amount":null,
+       "breakdown":{"financial_metric_type":"cost","display_amount":17.076,"display_currency":"USD","cycle_start":"2026-12-01"}}},
+      {"provider_profile_id":"openrouter","display_name":"OpenRouter","configured":true,"warning_level":"normal",
+       "balance":{"status":"ok","currency":"USD","amount":7.48}},
+      {"provider_profile_id":"xai","display_name":"xAI","configured":true,"warning_level":"critical",
+       "warning_message":"Balance exhausted","balance":{"status":"ok","currency":"USD","amount":0}},
+      {"provider_profile_id":"moonshot","display_name":"Kimi","configured":true,"warning_level":"warning",
+       "warning_message":"Balance below warning threshold","balance":{"status":"ok","currency":"USD","amount":4.3}},
+      {"provider_profile_id":"ark","display_name":"Doubao","configured":true,"warning_level":"normal",
+       "balance":{"status":"ok","currency":"CNY","amount":100}},
+      {"provider_profile_id":"dashscope","display_name":"Qwen","configured":true,"warning_level":"normal",
+       "balance":{"status":"ok","currency":"CNY","amount":88.97}},
+      {"provider_profile_id":"deepseek","display_name":"DeepSeek","configured":true,"warning_level":"warning",
+       "warning_message":"Balance below warning threshold","balance":{"status":"ok","currency":"CNY","amount":13.88}}
+    ]}}
   },
   "api_credits":{"providers":{
     "google":{"currency":"USD","cache_hit":true,"promotional_balance":81,"purchased_balance":30,
@@ -69,8 +86,8 @@ private func withFixture(_ test: (Quota, Preferences, RoutingSummary) throws -> 
     try withFixture { quota, preferences, routing in
         let content = DashboardContent(quota: quota, preferences: preferences, routing: routing)
         #expect(content.columns.map { $0.map(\.title) } == [
-            ["Google", "DeepSeek", "Cloudflare", "Copilot Free"],
-            ["Claude", "OpenAI", "Venice", "RunningHub", "Grok"],
+            ["Google", "按量余额"],
+            ["Claude", "OpenAI", "Copilot Free", "Grok", "LLM API"],
         ])
         let google = content.columns[0][0]
         #expect(google.sections.map(\.source) == [.provider(.google), .provider(.gemini), .billing(.google), .provider(.googleFlow)])
@@ -83,9 +100,9 @@ private func withFixture(_ test: (Quota, Preferences, RoutingSummary) throws -> 
         #expect(openAI.sections.map(\.source) == [.provider(.codex), .billing(.openai)])
         #expect(claude.sections[0].rows.map(\.title) == ["weekly", "Fable weekly"])
         #expect(openAI.sections[0].rows.map(\.title) == ["Weekly", "即将到期积分", "总积分"])
-        #expect([claude, openAI].allSatisfy { $0.sections[1].rows.map(\.title) == ["赠送余额", "购买余额", "最近成功读取"] })
-        #expect(content.columns[0][2].sections[0].rows.first?.value == "$25.00")
-        #expect(content.columns[1][2].sections[0].rows.first?.value == "$21.28")
+        #expect(claude.sections[1].rows.map(\.title) == ["赠送余额", "购买余额", "最近成功读取"])
+        #expect(openAI.sections[1].rows.map(\.title) == ["赠送余额", "购买余额", "本月消耗", "最近成功读取"])
+        #expect(openAI.sections[1].rows[2].value == "$17.08")
         #expect(google.badge?.text == "自动主力 · +0.3% · 168h")
         #expect(claude.badge?.text == "Ultra  /  委派#1·省用 · +2.2% · 83h")
         #expect(openAI.badge?.color == 0xfbbf24)
@@ -138,8 +155,8 @@ private func withFixture(_ test: (Quota, Preferences, RoutingSummary) throws -> 
         #expect(google.frame.maxX < claude.frame.minX)
         #expect(openAI.frame.minY > claude.frame.maxY)
         #expect(try view("routing", in: document).frame.maxX == claude.frame.maxX)
-        #expect(try view("Grok", in: document).frame.maxY < scroll.contentSize.height)
-        #expect(try view("Copilot Free", in: document).frame.maxY < alerts.frame.minY)
+        #expect(try view("LLM API", in: document).frame.maxY < scroll.contentSize.height)
+        #expect(try view("按量余额", in: document).frame.maxY < alerts.frame.minY)
         #expect(document.frame.height <= scroll.contentSize.height)
         #expect(google.layer?.backgroundColor == dashboardColor(0x1c1f26).cgColor)
 
@@ -205,7 +222,7 @@ private func withFixture(_ test: (Quota, Preferences, RoutingSummary) throws -> 
     #expect(content.alerts.map(\.title) == ["OA · 需要登录", "CP · 需要登录"])
     #expect(content.alerts.map(\.signIn) == [Billing.openai.url, copilot])
     let sections = content.columns.flatMap { $0 }.flatMap(\.sections)
-    #expect(sections.filter { $0.signIn != nil }.map(\.source) == [.provider(.copilot), .billing(.openai)])
+    #expect(sections.filter { $0.signIn != nil }.map(\.source) == [.billing(.openai), .provider(.copilot)])
 
     var opened: [URL] = []
     let surface = DashboardSurface()
@@ -225,4 +242,124 @@ private func withFixture(_ test: (Quota, Preferences, RoutingSummary) throws -> 
     for button in all { button.performClick(nil) }
     #expect(opened.filter { $0 == copilot }.count == 3)
     #expect(opened.filter { $0 == Billing.openai.url }.count == 3)
+}
+
+@Test func deepSeekHidesEmptyCurrenciesOnlyWhileAnotherHoldsFunds() throws {
+    func balances(_ json: String) throws -> [String?] {
+        let record = try JSONDecoder().decode(Record.self, from: Data(#"{"balances":\#(json)}"#.utf8))
+        return ReadingPresentation.visibleBalances(record.list("balances")).map { $0.text("currency") }
+    }
+    #expect(try balances(#"[{"currency":"USD","total_balance":"0.00"},{"currency":"CNY","total_balance":"13.88"}]"#) == ["CNY"])
+    #expect(try balances(#"[{"currency":"USD","total_balance":"2"},{"currency":"CNY","total_balance":"13.88"}]"#) == ["USD", "CNY"])
+    #expect(try balances(#"[{"currency":"CNY","total_balance":"0"},{"currency":"USD","total_balance":0}]"#) == ["CNY"])
+    #expect(try balances("[]") == [])
+}
+
+@Test func payAsYouGoIsOneCardAndLLMKeysDoNotRepeatProviders() throws {
+    try withFixture { quota, preferences, routing in
+        let content = DashboardContent(quota: quota, preferences: preferences, routing: routing)
+        let card = try #require(content.columns[0].first { $0.layout == .balances })
+        #expect(card.sections.map(\.source) == [.provider(.deepseek), .provider(.cloudflare), .provider(.venice), .provider(.runninghub)])
+        #expect(card.sections.allSatisfy { $0.rows.count == 1 })
+        #expect(card.sections.map { $0.rows[0].value } == ["¥13.88", "$25.00", "$21.28", "45,245 积分 · ¥23.00"])
+        #expect(card.sections.map(\.tint) == [0x38bdf8, 0xfb923c, 0xfbbf24, 0x818cf8])
+        #expect(card.sections[0].rows[0].color == 0xfbbf24)
+        #expect(!card.sections[0].rows[0].detail!.contains("$0.00"))
+
+        let keys = try #require(content.columns[1].last)
+        #expect(keys.layout == .keys)
+        let rows = keys.sections[0].rows
+        #expect(rows.map(\.title) == ["API Keys", "xAI", "Kimi"])
+        #expect(rows[0].value == "7 家在线 · 3 项告警")
+        #expect(rows.dropFirst().map(\.value) == ["$0.00", "$4.30"])
+
+        var hidden = preferences
+        for provider in [Provider.deepseek, .cloudflare, .venice, .runninghub] { hidden.set(provider, visible: false) }
+        let without = DashboardContent(quota: quota, preferences: hidden, routing: routing)
+        #expect(!without.columns.flatMap { $0 }.contains { $0.layout == .balances })
+        // With no DeepSeek line of its own, its warning stays on the key summary.
+        #expect(without.columns[1].last?.sections[0].rows.map(\.title) == ["API Keys", "xAI", "Kimi", "DeepSeek"])
+        hidden.set(Provider.llmAPI, visible: false)
+        let noKeys = DashboardContent(quota: quota, preferences: hidden, routing: routing)
+        #expect(!noKeys.columns.flatMap { $0 }.flatMap(\.sections).flatMap(\.rows).contains { $0.title == "本月消耗" })
+    }
+}
+
+@MainActor
+@Test func fullDashboardFitsWithoutScrollingAndCentersEveryLine() throws {
+    _ = NSApplication.shared
+    try withFixture { quota, preferences, routing in
+        // Everything the live API can report at once, plus a sign-in alert.
+        var providers = quota.providers
+        providers["claude"]?["cloud_session_credits"] = .object(["remaining": .number(92)])
+        providers["grok"]?["summary"] = .object([
+            "remaining_percent": .number(4), "window": .string("weekly"), "prepaid_balance_usd": .number(5),
+        ])
+        providers["venice"] = ["available": .bool(false), "needs_human": .bool(true)]
+        providers["runninghub"]?["next_expiring_tranche"] = .object([
+            "remaining": .number(11476), "urgency": .string("yellow"),
+        ])
+        let full = Quota(providers: providers, apiCredits: quota.apiCredits, generatedAt: nil)
+        let content = DashboardContent(quota: full, preferences: preferences, routing: routing)
+        #expect(content.alerts.count == 5)
+
+        let surface = DashboardSurface()
+        let scroll = try #require(surface.view as? NSScrollView)
+        scroll.frame = NSRect(origin: .zero, size: DashboardSurface.defaultSize)
+        var opened: [DashboardContent.Source] = []
+        surface.update(content, labels: preferences.labels, version: "v0.4.0 (393)", routing: routing.summary(preferences.labels),
+                       status: "上次刷新 11:22:00", actions: [], emptyAction: nil, open: { _ in },
+                       detail: { opened.append($0) }) { _ in NSMenu() }
+        scroll.layoutSubtreeIfNeeded()
+        let document = try #require(scroll.documentView)
+        #expect(document.frame.height <= DashboardSurface.defaultSize.height)
+
+        @MainActor func all(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(all) }
+        let views = all(document)
+        for field in views.compactMap({ $0 as? NSTextField }) {
+            #expect(field.frame.height == ceil(field.fittingSize.height), "loose frame: \(field.stringValue)")
+        }
+        let pills = views.filter { ["alert", "routing"].contains($0.identifier?.rawValue) }
+        #expect(pills.count == 6)
+        for pill in pills {
+            for child in pill.subviews {
+                #expect(abs(child.frame.midY - pill.bounds.midY) <= 1, "off centre in pill: \(child.frame)")
+            }
+        }
+        for ring in views.compactMap({ $0 as? DashboardRing }) {
+            let fields = ring.superview!.subviews.compactMap { $0 as? NSTextField }
+            #expect(fields.filter { abs($0.frame.midY - ring.frame.midY) <= 1 }.count == 2)
+        }
+
+        let card = try #require(document.subviews.first { $0.identifier?.rawValue == "按量余额" })
+        let rows = card.subviews.filter { $0.identifier != nil }
+        #expect(rows.map { $0.identifier!.rawValue } == ["DeepSeek", "Cloudflare", "Venice", "RunningHub"])
+        #expect(rows.allSatisfy { $0.menu != nil && $0.frame.height == 22 })
+
+        let button = try #require(views.compactMap { $0 as? ActionButton }.first { $0.identifier?.rawValue == "detail" })
+        button.performClick(nil)
+        #expect(opened == [.provider(.llmAPI)])
+
+        // Optional visual check: AI_LIMIT_SNAPSHOT=/path/to.png swift test
+        if let path = ProcessInfo.processInfo.environment["AI_LIMIT_SNAPSHOT"] {
+            try snapshot(document, to: URL(filePath: path))
+        }
+    }
+}
+
+@MainActor
+private func snapshot(_ view: NSView, to url: URL) throws {
+    let window = NSWindow(contentRect: view.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.appearance = NSAppearance(named: .darkAqua)
+    window.backgroundColor = dashboardColor(0x15171c)
+    let scale: CGFloat = 2
+    let bitmap = try #require(NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width * scale), pixelsHigh: Int(view.bounds.height * scale),
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    bitmap.size = view.bounds.size
+    view.wantsLayer = true
+    view.layer?.backgroundColor = dashboardColor(0x15171c).cgColor
+    view.cacheDisplay(in: view.bounds, to: bitmap)
+    try #require(bitmap.representation(using: .png, properties: [:])).write(to: url)
 }

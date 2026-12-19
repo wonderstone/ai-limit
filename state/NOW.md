@@ -1,6 +1,6 @@
 # 此刻
 
-更新：2026-12-20 11:41 NZDT（Jade · air-claude-ai-limit-polish）
+更新：2026-12-20 11:56 NZDT（Jade · air-claude-ai-limit-compact）
 
 ## 一句话现状
 
@@ -11,6 +11,8 @@
 `feat/24-swift-dashboard-parity` 已按 `1ad082e` 移植双栏额度面板。AppKit 测试覆盖家族分组、额度环及告警，0.4.0（393）分支候选在 AirM4 构建、Apple Team 签名及严格校验通过。
 
 `feat/24-swift-menu-quick-login`：菜单下拉按 `1ad082e` 的项目与链接收紧（不再显示额度/余额行）；需要登录时，菜单顶部、浮窗对应区块与「需要注意」提供一键登录按钮。尚未合入 main、未发版安装。
+
+`feat/24-swift-compact-zero-scroll`：浮窗收成一屏（按量余额合并为一张卡、LLM API 压成摘要条、OpenAI/Claude 本月消耗并入各自卡片、隐藏 DeepSeek 零余额币种、胶囊与行内文字垂直居中）。AirM4 上 `swift test`、构建、Team 签名与严格校验通过。尚未合入 main、未发版安装。
 
 ## 当前目标
 

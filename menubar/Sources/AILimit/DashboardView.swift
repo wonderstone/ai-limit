@@ -10,10 +10,11 @@ final class DashboardSurface: NSViewController {
     func update(_ content: DashboardContent, labels: Labels, version: String, routing: String?,
                 status: String, actions: [ActionButton], emptyAction: ActionButton?,
                 open: @escaping (URL) -> Void,
+                detail: @escaping (DashboardContent.Source) -> Void = { _ in },
                 menu: @escaping (DashboardContent.Source) -> NSMenu?) {
         _ = view
-        scroll.canvas.update(content, labels: labels, version: version, routing: routing,
-                             status: status, actions: actions, emptyAction: emptyAction, open: open, menu: menu)
+        scroll.canvas.update(content, labels: labels, version: version, routing: routing, status: status,
+                             actions: actions, emptyAction: emptyAction, open: open, detail: detail, menu: menu)
         scroll.layoutDashboard()
     }
 }
@@ -64,6 +65,7 @@ private final class DashboardCanvas: DashboardBox {
     private var emptyAction: ActionButton?
     private var contextMenu: ((DashboardContent.Source) -> NSMenu?)?
     private var openURL: ((URL) -> Void)?
+    private var openDetail: ((DashboardContent.Source) -> Void)?
     private var renderedWidth: CGFloat?
 
     private let margin: CGFloat = 18
@@ -75,9 +77,11 @@ private final class DashboardCanvas: DashboardBox {
     func update(_ content: DashboardContent, labels: Labels, version: String, routing: String?,
                 status: String, actions: [ActionButton], emptyAction: ActionButton?,
                 open: @escaping (URL) -> Void,
+                detail: @escaping (DashboardContent.Source) -> Void,
                 menu: @escaping (DashboardContent.Source) -> NSMenu?) {
         self.content = content
         self.openURL = open
+        self.openDetail = detail
         self.labels = labels
         self.version = version
         self.routing = routing
@@ -102,17 +106,17 @@ private final class DashboardCanvas: DashboardBox {
             addSubview(button)
             controlsX -= 6
         }
-        text("AI Limit", NSRect(x: margin, y: margin, width: 170, height: 28), size: 22, weight: .bold)
+        text("AI Limit", NSRect(x: margin, y: margin, width: 170, height: 24), size: 22, weight: .bold)
         if !version.isEmpty {
-            text(version, NSRect(x: controlsX - 116, y: margin + 5, width: 112, height: 18),
+            text(version, NSRect(x: controlsX - 116, y: margin, width: 112, height: 24),
                  size: 11, weight: .medium, color: 0x8e8e93, alignment: .right)
         }
 
-        var top = margin + 46
+        var top = margin + 36
         if let routing {
             let banner = box("routing", NSRect(x: margin, y: top, width: innerWidth, height: 22),
                              fill: 0x1c2430, border: 0x2e3b4e, radius: 7)
-            text(routing, NSRect(x: 9, y: 3, width: innerWidth - 18, height: 16),
+            text(routing, NSRect(x: 9, y: 0, width: innerWidth - 18, height: 22),
                  size: 10, weight: .medium, color: 0xcbd5e1, in: banner)
             top += 28
         }
@@ -147,16 +151,21 @@ private final class DashboardCanvas: DashboardBox {
     }
 
     private func drawBlock(_ block: DashboardContent.Block, x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
+        switch block.layout {
+        case .balances: return drawBalances(block, x: x, y: y, width: width)
+        case .keys: return drawKeys(block, x: x, y: y, width: width)
+        case .standard: break
+        }
         let container = box(block.title, NSRect(x: x, y: y, width: width, height: 0),
                             fill: block.framed ? 0x1c1f26 : nil, border: block.framed ? divider : nil, radius: 10)
         let inset: CGFloat = block.framed ? 14 : 4
         let inner = width - 2 * inset
-        var top: CGFloat = block.framed ? 8 : 0
+        var top: CGFloat = block.framed ? 6 : 0
 
         heading(block.title, badge: block.badge,
-                frame: NSRect(x: inset, y: top + 2, width: inner, height: 20),
+                frame: NSRect(x: inset, y: top, width: inner, height: block.framed ? 22 : 20),
                 size: block.framed ? 14 : 12, color: block.color, in: container)
-        top += block.framed ? 28 : 22
+        top += block.framed ? 24 : 20
 
         for (index, section) in block.sections.enumerated() {
             let body = DashboardBox(frame: NSRect(x: inset, y: top, width: inner, height: 0))
@@ -167,9 +176,9 @@ private final class DashboardCanvas: DashboardBox {
                 body.identifier = NSUserInterfaceItemIdentifier(title)
                 if index > 0 { line(x: 0, y: 0, width: inner, in: body) }
                 heading(title, badge: section.badge,
-                        frame: NSRect(x: 0, y: 3, width: inner, height: 17),
+                        frame: NSRect(x: 0, y: 1, width: inner, height: 19),
                         size: 10, color: muted, in: body)
-                rowTop += 22
+                rowTop += 20
             } else {
                 container.menu = body.menu
                 if block.badge == nil {
@@ -184,8 +193,8 @@ private final class DashboardCanvas: DashboardBox {
             if let notice = section.notice {
                 let pillWidth: CGFloat = section.signIn == nil ? 0 : 64
                 let height: CGFloat = section.signIn == nil ? 16 : 20
-                let field = text(notice, NSRect(x: 0, y: rowTop + (height - 16) / 2,
-                                                width: inner - pillWidth - (pillWidth > 0 ? 6 : 0), height: 16),
+                let field = text(notice, NSRect(x: 0, y: rowTop,
+                                                width: inner - pillWidth - (pillWidth > 0 ? 6 : 0), height: height),
                                  size: 10, color: 0xfda4af, in: body)
                 if let detail = section.noticeDetail { field.toolTip = detail }
                 if let url = section.signIn {
@@ -201,23 +210,123 @@ private final class DashboardCanvas: DashboardBox {
             }
             top += rowTop
         }
-        if block.framed { top += 8 }
+        if block.framed { top += 6 }
+        container.setFrameSize(NSSize(width: width, height: top))
+        return top
+    }
+
+    private func drawBalances(_ block: DashboardContent.Block, x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
+        let container = box(block.title, NSRect(x: x, y: y, width: width, height: 0),
+                            fill: 0x1c1f26, border: divider, radius: 10)
+        let inner = width - 28
+        heading(block.title, badge: nil, frame: NSRect(x: 14, y: 6, width: inner, height: 22),
+                size: 14, color: block.color, in: container)
+        var top: CGFloat = 30
+        for section in block.sections {
+            guard let reading = section.rows.first else { continue }
+            let height: CGFloat = 22
+            let body = box(section.title, NSRect(x: 14, y: top, width: inner, height: height), in: container)
+            let pillWidth: CGFloat = section.signIn == nil ? 0 : 52
+            let valueRight = inner - (pillWidth > 0 ? pillWidth + 6 : 0)
+            let name = text(reading.title, NSRect(x: 0, y: 0, width: 88, height: height), size: 11,
+                            weight: .semibold, color: section.tint ?? 0xf4f4f5, in: body)
+            let value = text(reading.value, NSRect(x: 0, y: 0, width: valueRight, height: height), size: 11,
+                             weight: .bold, color: reading.color, alignment: .right, in: body)
+            value.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold)
+            let valueWidth = min(valueRight - 92, ceil(value.fittingSize.width))
+            value.frame.origin.x = valueRight - valueWidth
+            value.frame.size.width = valueWidth
+            let tooltip = [reading.detail, section.noticeDetail].compactMap { $0 }.joined(separator: "\n")
+            name.toolTip = tooltip
+            value.toolTip = tooltip
+            if let notice = section.notice, value.frame.minX - 98 >= 24 {
+                text(notice, NSRect(x: 92, y: 0, width: value.frame.minX - 98, height: height),
+                     size: 9, color: 0xfda4af, in: body)
+            }
+            if let url = section.signIn {
+                signInButton(labels("Sign in", "去登录"), url: url,
+                             frame: NSRect(x: inner - pillWidth, y: 2, width: pillWidth, height: 18), in: body)
+            }
+            if let menu = contextMenu?(section.source) {
+                body.menu = menu
+                body.subviews.forEach { $0.menu = menu }
+            }
+            top += height
+        }
+        top += 6
+        container.setFrameSize(NSSize(width: width, height: top))
+        return top
+    }
+
+    private func drawKeys(_ block: DashboardContent.Block, x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
+        let container = box(block.title, NSRect(x: x, y: y, width: width, height: 0),
+                            fill: 0x1c1f26, border: divider, radius: 10)
+        guard let section = block.sections.first else { return 0 }
+        let inner = width - 28
+        let total = section.rows.first
+        let badge = box("badge", NSRect(x: 14, y: 8, width: 58, height: 18), fill: 0x1e3a5f, radius: 9, in: container)
+        text("API Keys", NSRect(x: 0, y: 0, width: 58, height: 18), size: 10, weight: .semibold,
+             color: block.color, alignment: .center, in: badge)
+
+        let detailWidth: CGFloat = 44
+        let open = openDetail
+        let source = section.source
+        let button = ActionButton(labels("Details", "明细")) { _ in open?(source) }
+        button.identifier = NSUserInterfaceItemIdentifier("detail")
+        style(button, frame: NSRect(x: width - 14 - detailWidth, y: 8, width: detailWidth, height: 18), fill: 0x334155)
+        container.addSubview(button)
+
+        let summary = text(total?.value ?? "—", NSRect(x: 80, y: 6, width: width - 100 - detailWidth, height: 22),
+                           size: 11, weight: .bold, color: total?.color ?? muted, in: container)
+        if let detail = total?.detail { summary.toolTip = detail }
+        var top: CGFloat = 30
+
+        let warnings = section.rows.dropFirst()
+        if !warnings.isEmpty {
+            let line = NSMutableAttributedString()
+            let font = NSFont.systemFont(ofSize: 10, weight: .medium)
+            for warning in warnings {
+                if line.length > 0 {
+                    line.append(NSAttributedString(string: "  ·  ", attributes: [
+                        .font: font, .foregroundColor: dashboardColor(muted),
+                    ]))
+                }
+                line.append(NSAttributedString(string: "\(warning.title) \(warning.value)", attributes: [
+                    .font: font, .foregroundColor: dashboardColor(warning.color),
+                ]))
+            }
+            let field = text(line.string, NSRect(x: 14, y: top, width: inner, height: 16), size: 10,
+                             weight: .medium, in: container)
+            field.attributedStringValue = line
+            field.identifier = NSUserInterfaceItemIdentifier("warnings")
+            field.toolTip = warnings.map { "\($0.title) · \($0.detail ?? $0.value)" }.joined(separator: "\n")
+            top += 16
+        }
+        if let notice = section.notice {
+            let field = text(notice, NSRect(x: 14, y: top, width: inner, height: 16),
+                             size: 10, color: 0xfda4af, in: container)
+            if let detail = section.noticeDetail { field.toolTip = detail }
+            top += 16
+        }
+        top += 4
         container.setFrameSize(NSSize(width: width, height: top))
         return top
     }
 
     private func drawRow(_ row: DashboardContent.Row, y: CGFloat, width: CGFloat, in body: NSView) -> CGFloat {
         if row.freshness {
-            text("\(row.title) · \(row.value)", NSRect(x: 0, y: y + 2, width: width, height: 16),
+            text("\(row.title) · \(row.value)", NSRect(x: 0, y: y, width: width, height: 16),
                  size: 10, weight: .medium, color: row.color, in: body)
-            return 18
+            return 16
         }
 
+        // Label, ring and value share the middle line of this slot.
+        let height: CGFloat = row.ring ? 22 : 20
         let valueWidth: CGFloat = row.ring ? 54 : min(106, width * 0.40)
         let valueX = width - valueWidth
         let ringX = valueX - 26
         let labelWidth = (row.ring ? ringX : valueX) - 8
-        let name = text(row.title, NSRect(x: 0, y: y + 5, width: labelWidth, height: 16),
+        let name = text(row.title, NSRect(x: 0, y: y, width: labelWidth, height: height),
                         size: 10, color: 0xd4d4d8, in: body)
         if let detail = row.detail {
             let suffix = row.ring ? "  ↻ \(detail)" : " · \(detail)"
@@ -229,44 +338,45 @@ private final class DashboardCanvas: DashboardBox {
         }
         if row.ring {
             let ring = DashboardRing(title: row.title, value: row.value, percent: row.percent, color: row.color)
-            ring.frame.origin = NSPoint(x: ringX, y: y + 5)
+            ring.frame.origin = NSPoint(x: ringX, y: y + (height - ring.frame.height) / 2)
             body.addSubview(ring)
         }
-        text(row.value, NSRect(x: valueX, y: y + 4, width: valueWidth, height: 18),
+        text(row.value, NSRect(x: valueX, y: y, width: valueWidth, height: height),
              size: 11, weight: .bold, color: row.color, alignment: .right, in: body)
-        return row.ring ? 26 : 24
+        return height
     }
 
     private func drawAlerts(_ alerts: [DashboardContent.Alert], x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
         let title = labels("Needs attention", "需要注意")
         let body = box(title, NSRect(x: x, y: y, width: width, height: 0))
         text(title, NSRect(x: 4, y: 0, width: width - 8, height: 22), size: 15, weight: .bold, in: body)
-        var top: CGFloat = 30
+        var top: CGFloat = 26
         for alert in alerts {
             let foreground: UInt32 = alert.critical ? 0xfecdd3 : 0xfde68a
             let pill = box("alert", NSRect(x: 0, y: top, width: width, height: 28),
                            fill: alert.critical ? 0x3f1d25 : 0x3a2c16,
                            border: alert.critical ? 0x7f1d1d : 0x854d0e, radius: 8, in: body)
             let symbol = alert.critical ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill"
-            let icon = NSImageView(frame: NSRect(x: 10, y: 6, width: 16, height: 16))
+            let icon = NSImageView(frame: NSRect(x: 10, y: (pill.frame.height - 16) / 2, width: 16, height: 16))
             icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             icon.contentTintColor = dashboardColor(foreground)
             pill.addSubview(icon)
             let valueWidth: CGFloat = alert.value.hasSuffix("%") ? 44 : min(90, width * 0.36)
             let trailing: CGFloat = alert.signIn == nil ? valueWidth : 72
-            text(alert.title, NSRect(x: 34, y: 5, width: width - trailing - 48, height: 18),
+            text(alert.title, NSRect(x: 34, y: 0, width: width - trailing - 48, height: pill.frame.height),
                  size: 11, weight: .medium, color: foreground, in: pill)
             if let url = alert.signIn {
                 // The whole row is clickable; the pill on top of it shows that it is.
                 let row = signInButton("", url: url, frame: pill.bounds, filled: false, in: pill)
                 row.setAccessibilityElement(false)
                 signInButton(labels("Sign in ↗", "去登录 ↗"), url: url,
-                             frame: NSRect(x: width - trailing - 6, y: 4, width: trailing, height: 20), in: pill)
+                             frame: NSRect(x: width - trailing - 6, y: (pill.frame.height - 20) / 2,
+                                           width: trailing, height: 20), in: pill)
             } else {
-                text(alert.value, NSRect(x: width - valueWidth - 12, y: 5, width: valueWidth, height: 18),
+                text(alert.value, NSRect(x: width - valueWidth - 12, y: 0, width: valueWidth, height: pill.frame.height),
                      size: 12, weight: .bold, color: foreground, alignment: .right, in: pill)
             }
-            top += 34
+            top += 32
         }
         body.setFrameSize(NSSize(width: width, height: top))
         return top
@@ -278,20 +388,30 @@ private final class DashboardCanvas: DashboardBox {
         let open = openURL
         let button = ActionButton(title) { _ in open?(url) }
         button.identifier = NSUserInterfaceItemIdentifier(filled ? "signIn" : "signInRow")
-        button.isBordered = false
-        button.frame = frame
         button.toolTip = url.absoluteString
         if filled {
-            button.wantsLayer = true
-            button.layer?.backgroundColor = dashboardColor(0x2563eb).cgColor
-            button.layer?.cornerRadius = frame.height / 2
-            button.attributedTitle = NSAttributedString(string: title, attributes: [
-                .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
-                .foregroundColor: dashboardColor(0xffffff),
-            ])
+            style(button, frame: frame, fill: 0x2563eb)
+        } else {
+            button.isBordered = false
+            button.frame = frame
         }
         parent.addSubview(button)
         return button
+    }
+
+    private func style(_ button: NSButton, frame: NSRect, fill: UInt32) {
+        let centered = NSMutableParagraphStyle()
+        centered.alignment = .center
+        button.isBordered = false
+        button.frame = frame
+        button.wantsLayer = true
+        button.layer?.backgroundColor = dashboardColor(fill).cgColor
+        button.layer?.cornerRadius = frame.height / 2
+        button.attributedTitle = NSAttributedString(string: button.title, attributes: [
+            .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
+            .foregroundColor: dashboardColor(0xffffff),
+            .paragraphStyle: centered,
+        ])
     }
 
     private func heading(_ title: String, badge: RoutingSummary.Badge?, frame: NSRect,
@@ -330,13 +450,17 @@ private final class DashboardCanvas: DashboardBox {
         return box
     }
 
+    /// Centres one line in `slot`. NSTextField draws from the top of its frame, so a frame
+    /// taller than the line would look shifted upwards.
     @discardableResult
-    private func text(_ string: String, _ frame: NSRect, size: CGFloat, weight: NSFont.Weight = .regular,
+    private func text(_ string: String, _ slot: NSRect, size: CGFloat, weight: NSFont.Weight = .regular,
                       color: UInt32 = 0xf4f4f5, alignment: NSTextAlignment = .left,
                       in parent: NSView? = nil) -> NSTextField {
         let field = label(string, size: size, weight: weight, color: dashboardColor(color))
         field.alignment = alignment
-        field.frame = frame
+        let height = ceil(field.fittingSize.height)
+        field.frame = NSRect(x: slot.minX, y: slot.minY + floor((slot.height - height) / 2),
+                             width: slot.width, height: height)
         field.toolTip = string
         (parent ?? self).addSubview(field)
         return field
