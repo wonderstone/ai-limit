@@ -88,7 +88,11 @@ func liveRegistry(c Config, client *http.Client, producer *MenuBridge) Registry 
 		})
 	}
 	p["copilot"] = ProviderFunc(func(ctx context.Context, o Options) (row, error) {
-		s, err := providers.ResolveCopilotSession(env)
+		sources := env
+		if client == nil && env["COPILOT_GITHUB_TOKEN"] == "" && env["GH_TOKEN"] == "" && env["GITHUB_TOKEN"] == "" {
+			sources = copilotCLIAuth(ctx, env)
+		}
+		s, err := providers.ResolveCopilotSession(sources)
 		if err != nil {
 			if env["COPILOT_GITHUB_TOKEN"] == "" && env["GH_TOKEN"] == "" && env["GITHUB_TOKEN"] == "" {
 				if d := menuQuota(o.widget, "copilot", "", time.Now()); d != nil {
@@ -352,4 +356,31 @@ func liveRegistry(c Config, client *http.Client, producer *MenuBridge) Registry 
 		return records, nil
 	})
 	return Registry{Providers: p, Credits: billing}
+}
+
+func copilotCLIAuth(ctx context.Context, env map[string]string) map[string]string {
+	out := make(map[string]string, len(env)+2)
+	for k, v := range env {
+		out[k] = v
+	}
+	run := func(name string, args ...string) string {
+		bin, err := exec.LookPath(name)
+		if err != nil {
+			return ""
+		}
+		sub, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		b, err := exec.CommandContext(sub, bin, args...).Output()
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(b))
+	}
+	if v := run("security", "find-generic-password", "-s", "copilot-cli", "-w"); v != "" {
+		out["copilot-cli keychain"] = v
+	}
+	if v := run("gh", "auth", "token"); v != "" {
+		out["gh auth token"] = v
+	}
+	return out
 }
