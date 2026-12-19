@@ -1,12 +1,14 @@
 # 此刻
 
-更新：2026-12-20 11:11 NZDT（Jade · air-codex-classic-menu）
+更新：2026-12-20 11:27 NZDT（Jade · air-codex-dashboard-parity）
 
 ## 一句话现状
 
 `ac91001` 合入 Swift 6.2 / AppKit 原生菜单栏与纯 Go 1.25 后端。跟踪的 Python 文件为 0。菜单栏以本地只读 API 为主，已安装的 App 通过签名辅助进程生成兼容浏览器快照，保留三项 API 余额、按源观测时间、官网读数及白名单 Cookie 导出。
 
-当前候选为 `feat/24-swift-classic-nsmenu` 的 `menubar/dist/ai-limit.app` 0.4.0（393），已通过 AirM4 构建、Apple Team 签名和严格校验。原生菜单恢复经典状态栏图标与分区额度行，Claude 档位用匹配组织的 CLI 元数据区分 Max 和 Ultra。Go 竞态测试和 Swift 测试通过，安装态切换留待发版。
+`481eddb` 合入经典状态栏图标与分区额度行，以及使用匹配组织 CLI 元数据的 Claude Max / Ultra 档位识别。
+
+`feat/24-swift-dashboard-parity` 已按 `1ad082e` 移植双栏额度面板。AppKit 测试覆盖家族分组、额度环及告警，0.4.0（393）分支候选在 AirM4 构建、Apple Team 签名及严格校验通过。
 
 ## 当前目标
 

@@ -2,6 +2,11 @@ import Darwin
 import Foundation
 
 struct RoutingSummary {
+    struct Badge {
+        let text: String
+        let color: UInt32
+    }
+
     private var resources: Record = [:]
     private var providers: [String: Record] = [:]
 
@@ -44,42 +49,63 @@ struct RoutingSummary {
         resources.object("self_budget").object(name).text("mode")
     }
 
+    private var isAuto: Bool { resources.text("primary_dev_mode")?.lowercased() == "auto" }
+
     func summary(_ text: Labels) -> String? {
         var parts: [String] = []
         if let primary {
-            let mode = resources.text("primary_dev_mode") == "auto"
-                ? text("Auto primary", "自动主力") : text("Primary", "主力")
-            parts.append("\(mode) \(description(primary, text))")
+            let prefix = isAuto ? "auto→" : ""
+            parts.append(text("Primary", "主力") + " " + prefix + description(primary, text))
         }
         let next = delegates.filter { $0 != primary }.prefix(3)
         if !next.isEmpty {
-            parts.append(text("Delegate", "委派") + " " + next.map { description($0, text) }.joined(separator: " › "))
+            parts.append(text("Delegate", "委派") + " " + next.map { description($0, text) }.joined(separator: " > "))
         }
         let blocked = providers.keys.sorted().filter { mode($0) == "dispatch_only" }.prefix(2)
         if !blocked.isEmpty {
             parts.append(text("Blocked", "禁派") + " " + blocked.map { description($0, text) }.joined(separator: ", "))
         }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        return parts.isEmpty ? nil : "⚡ " + parts.joined(separator: " · ")
     }
 
-    func badge(_ name: String, _ text: Labels) -> String? {
+    func dashboardBadge(_ name: String, _ text: Labels) -> Badge? {
         guard let provider = providers[name] else { return nil }
-        let role: String?
-        if mode(name) == "dispatch_only" { role = text("Blocked", "禁派") }
-        else if name == primary { role = text("Primary", "主力") }
-        else if let rank = delegates.firstIndex(of: name) { role = text("Delegate \(rank + 1)", "委派 \(rank + 1)") }
-        else { role = nil }
-        var parts = [role, surplus(provider, text)].compactMap { $0 }
-        if mode(name) == "lean" { parts.append(text("Lean", "省用")) }
-        if provider.text("tier_label") == "metered_credits" { parts.append(text("Metered", "按量")) }
+        if provider.text("tier_label") == "metered_credits" {
+            return Badge(text: text("Metered", "按量积分"), color: 0xa1a1aa)
+        }
+        guard let amount = surplus(provider, text), let value = provider.number("surplus_percent") else { return nil }
+        let lean = mode(name) == "lean"
+        let blocked = mode(name) == "dispatch_only"
+        let rank = delegates.firstIndex(of: name).map { $0 + 1 }
+        var role: String?
+        if blocked { role = text("Blocked", "禁派") }
+        else if name == primary { role = isAuto ? text("Auto primary", "自动主力") : text("Primary", "主力") }
+        else if let rank { role = text("Del#\(rank)", "委派#\(rank)") }
+        if lean {
+            let pace = text("Lean", "省用")
+            role = role.map { "\($0)·\(pace)" } ?? pace
+        }
+        var parts = [role, amount].compactMap { $0 }
         if let hours = provider.number("hours_to_reset"), hours >= 0 {
             parts.append("\(text.number(hours, places: hours < 10 ? 1 : 0))h")
         }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        let color: UInt32
+        if blocked || value <= -15 { color = 0xfca5a5 }
+        else if lean || value < 0 { color = 0xfbbf24 }
+        else if name == primary || (rank ?? Int.max) <= 2 || value >= 5 || provider.text("pace_advice") == "burn_first" {
+            color = 0x86efac
+        } else { color = 0xa1a1aa }
+        return Badge(text: parts.joined(separator: " · "), color: color)
     }
 
     private func description(_ name: String, _ text: Labels) -> String {
-        let title = Provider(rawValue: name)?.name ?? name
+        let title: String = switch name {
+        case "google": "Google"
+        case "claude": "Claude"
+        case "gemini": "Gemini"
+        case "copilot": "Copilot"
+        default: Provider(rawValue: name)?.name ?? name
+        }
         let item = providers[name] ?? [:]
         if let amount = surplus(item, text) { return "\(title) (\(amount))" }
         if let amount = item.number("remaining_percent") { return "\(title) (\(text.number(amount))%)" }
