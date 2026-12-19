@@ -135,13 +135,8 @@ func (b *MenuBridge) sessions(host string) ([]providers.Session, bool) {
 		s := providers.Session{Profile: p.Profile, Cookie: p.Headers[host]}
 		switch host {
 		case "runninghub.ai", "www.runninghub.ai", "runninghub.cn", "www.runninghub.cn":
-			if jar, err := http.ParseCookie(s.Cookie); err == nil {
-				for _, c := range jar {
-					if c.Name == "Rh-Accesstoken" {
-						s.SiteToken = c.Value
-						break
-					}
-				}
+			if jar, ok := parseBrowserCookies(s.Cookie); ok && jar["Rh-Accesstoken"] != "" {
+				s.SiteToken = jar["Rh-Accesstoken"]
 			}
 		case "flow.google.com":
 			for _, c := range p.Flow {

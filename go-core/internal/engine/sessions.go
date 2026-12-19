@@ -84,6 +84,31 @@ func (b browserFiles) lookup(host string) ([]providers.Session, bool) {
 	return nil, false
 }
 
+// Chrome persists unquoted JSON in cookies such as g_state and
+// anthropic-consent-preferences, which Go's strict net/http.ParseCookie rejects.
+func parseBrowserCookies(raw string) (map[string]string, bool) {
+	if strings.ContainsAny(raw, "\r\n\x00") {
+		return nil, false
+	}
+	cookies := make(map[string]string)
+	for part := range strings.SplitSeq(raw, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		key, value, found := strings.Cut(part, "=")
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if !found || key == "" || value == "" {
+			continue
+		}
+		if _, exists := cookies[key]; !exists {
+			cookies[key] = value
+		}
+	}
+	return cookies, true
+}
+
 func usable(host string, s providers.Session) bool {
 	if strings.ContainsAny(s.Cookie+s.Token+s.SiteToken, "\r\n\x00") {
 		return false
@@ -94,21 +119,15 @@ func usable(host string, s providers.Session) bool {
 	if host == "chatgpt.com" && s.Token != "" || s.SiteToken != "" {
 		return true
 	}
-	cookies, err := http.ParseCookie(s.Cookie)
-	if err != nil {
+	names, ok := parseBrowserCookies(s.Cookie)
+	if !ok {
 		return false
-	}
-	names := map[string]bool{}
-	for _, c := range cookies {
-		if c.Value != "" {
-			names[c.Name] = true
-		}
 	}
 	switch host {
 	case "claude.ai":
-		return names["sessionKey"] && names["lastActiveOrg"]
+		return names["sessionKey"] != "" && names["lastActiveOrg"] != ""
 	case "platform.claude.com":
-		return names["sessionKey"]
+		return names["sessionKey"] != ""
 	case "chatgpt.com":
 		for name := range names {
 			if strings.HasPrefix(name, "__Secure-next-auth.session-token") {
@@ -117,11 +136,11 @@ func usable(host string, s providers.Session) bool {
 		}
 		return false
 	case "dash.cloudflare.com":
-		return names["vses2"]
+		return names["vses2"] != ""
 	case "grok.com":
-		return names["sso"] || names["sso-rw"]
+		return names["sso"] != "" || names["sso-rw"] != ""
 	case "gemini.google.com":
-		return names["SID"] || names["__Secure-1PSID"] || names["__Secure-3PSID"]
+		return names["SID"] != "" || names["__Secure-1PSID"] != "" || names["__Secure-3PSID"] != ""
 	default:
 		return len(names) > 0
 	}

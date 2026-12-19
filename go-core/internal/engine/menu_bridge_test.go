@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/wonderstone/ai-limit/go-core/internal/model"
+	"github.com/wonderstone/ai-limit/go-core/internal/providers"
 	"github.com/wonderstone/ai-limit/go-core/internal/store"
 )
 
@@ -130,5 +131,32 @@ func TestMenuInputDoesNotOverrideExplicitSession(t *testing.T) {
 	liveFile(t, filepath.Join(c.ConfigDir, "browser-sessions.json"), `{"grok.com":[]}`)
 	if s, configured := b.lookup("grok.com"); !configured || len(s) != 0 {
 		t.Fatal("explicit session opt-out was ignored")
+	}
+}
+
+func TestBrowserCookiesWithJSONValuesRemainUsable(t *testing.T) {
+	claudeCookie := `g_state={"i_l":0,"i_ll":1}; anthropic-consent-preferences={"analytics":true}; sessionKey=sk-test; lastActiveOrg=org-123`
+	if !usable("claude.ai", providers.Session{Cookie: claudeCookie}) {
+		t.Fatal("expected claude.ai session with Chrome JSON cookies to be usable")
+	}
+	chatgptCookie := `g_state={"i_l":0}; __Secure-next-auth.session-token.0=tok-part`
+	if !usable("chatgpt.com", providers.Session{Cookie: chatgptCookie}) {
+		t.Fatal("expected chatgpt.com session with Chrome JSON cookies to be usable")
+	}
+	rhCookie := `g_state={"i_l":0}; Rh-Accesstoken=rh-tok`
+	mb := &MenuBridge{input: MenuInput{Profiles: []MenuProfile{{
+		Profile: "Chrome/Default",
+		Headers: map[string]string{"runninghub.ai": rhCookie},
+	}}}}
+	if got, ok := mb.sessions("runninghub.ai"); !ok || len(got) != 1 || got[0].SiteToken != "rh-tok" {
+		t.Fatalf("expected runninghub.ai SiteToken from JSON cookie header, got ok=%v sessions=%+v", ok, got)
+	}
+	for _, bad := range []string{"sessionKey=a; lastActiveOrg=b\r\n", "sessionKey=a\n; lastActiveOrg=b", "sessionKey=a\x00; lastActiveOrg=b"} {
+		if usable("claude.ai", providers.Session{Cookie: bad}) {
+			t.Fatalf("expected control char cookie %q to be rejected", bad)
+		}
+	}
+	if _, ok := parseBrowserCookies("sessionKey=a\r\n; lastActiveOrg=b"); ok {
+		t.Fatal("expected parseBrowserCookies to reject CRLF")
 	}
 }
