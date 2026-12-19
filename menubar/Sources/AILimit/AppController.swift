@@ -4,7 +4,7 @@ import AppKit
 final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private let api = QuotaAPI()
     private let browserBridge = BrowserBridge()
-    private let dashboardSurface = QuotaSurface()
+    private let dashboardSurface = DashboardSurface()
     private let statusMenu = NSMenu()
     private var statusItem: NSStatusItem?
     private var dashboard: NSPanel?
@@ -168,54 +168,56 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     private func renderDashboard(status: String) {
-        let refreshButton = ActionButton(labels("Refresh", "刷新"), systemImage: "arrow.clockwise") { [weak self] _ in
+        let refreshButton = dashboardButton(labels("Refresh", "刷新"), symbol: "arrow.clockwise") { [weak self] in
             self?.refresh(.manual)
         }
         if updateTask != nil { refreshButton.toolTip = labels("Queue another refresh", "排队再次刷新") }
-        let settingsButton = ActionButton(labels("Settings", "设置"), systemImage: "gearshape") { [weak self] _ in
+        let settingsButton = dashboardButton(labels("Settings", "设置"), symbol: "gearshape") { [weak self] in
             self?.showSettings()
         }
-        let page = ActionButton(labels("Sync website readings", "同步官网读数")) { [weak self] _ in self?.openPageSync() }
-        let quit = ActionButton(labels("Quit", "退出")) { _ in NSApp.terminate(nil) }
+        let content = DashboardContent(quota: quota, preferences: preferences, routing: routing,
+                                       apiUnavailable: apiUnavailable, pageFailures: pageFailures)
+        let empty = content.columns.allSatisfy(\.isEmpty)
+        let install = empty && quota == nil && apiUnavailable ? backendInstaller.map(installButton) : nil
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        let badge = version.map { "v\($0)" + (build.map { " (\($0))" } ?? "") } ?? ""
+        let message = empty && quota != nil && !apiUnavailable
+            ? labels("No visible providers. Choose providers in Settings.", "没有可见服务。请在设置中选择服务。")
+            : status
+        dashboard?.title = ["AI Limit", version.map { "v\($0)" }].compactMap { $0 }.joined(separator: " ")
+        dashboardSurface.update(content, labels: labels, version: badge, routing: routing.summary(labels),
+                                status: message, actions: [refreshButton, settingsButton], emptyAction: install) { [weak self] in
+            self?.dashboardMenu(for: $0)
+        }
+    }
 
-        var cards: [NSView] = []
-        if let summary = routing.summary(labels) {
-            cards.append(label(summary, size: 11, color: .secondaryLabelColor, wrapping: true))
+    private func dashboardButton(_ title: String, symbol: String, action: @escaping () -> Void) -> ActionButton {
+        let button = ActionButton("", systemImage: symbol) { _ in action() }
+        button.imagePosition = .imageOnly
+        button.isBordered = false
+        button.contentTintColor = dashboardColor(0xa1a1aa)
+        button.toolTip = title
+        button.setAccessibilityLabel(title)
+        return button
+    }
+
+    private func dashboardMenu(for source: DashboardContent.Source) -> NSMenu? {
+        let menu = NSMenu()
+        switch source {
+        case .provider(let provider):
+            if let url = provider.dashboard {
+                menu.addItem(DashboardMenuItem(labels("Provider", "官网")) { NSWorkspace.shared.open(url) })
+            }
+            if let endpoint = provider.endpoint {
+                menu.addItem(DashboardMenuItem(labels("Check", "核对")) { [weak self] in
+                    self?.showDetail(provider, endpoint: endpoint)
+                })
+            }
+        case .billing(let billing):
+            menu.addItem(DashboardMenuItem(labels("Billing", "账单")) { NSWorkspace.shared.open(billing.url) })
         }
-        if let quota {
-            let providerCards = Provider.allCases.compactMap { item -> NSView? in
-                guard preferences.includes(item), let row = quota.providers[item.rawValue] else { return nil }
-                return providerCard(item, row)
-            }
-            if !providerCards.isEmpty {
-                cards.append(label(labels("Provider quotas", "服务额度"), size: 11, weight: .semibold,
-                                   color: .secondaryLabelColor))
-                cards += providerCards
-            }
-            let creditCards = Billing.allCases.compactMap { item -> NSView? in
-                guard preferences.includes(item), let row = quota.apiCredits.providers[item.rawValue] else { return nil }
-                return creditCard(item, row)
-            }
-            if !creditCards.isEmpty {
-                cards.append(label(labels("API credit balances", "API 额度余额"), size: 11, weight: .semibold,
-                                   color: .secondaryLabelColor))
-                cards += creditCards
-            }
-        }
-        if cards.isEmpty {
-            if quota != nil {
-                cards.append(label(labels("No visible providers. Choose providers in Settings.", "没有可见服务。请在设置中选择服务。"),
-                                   wrapping: true))
-            } else if apiUnavailable {
-                cards.append(label(labels("Start the local backend to load quota and balances.", "启动本地后台以加载额度和余额。"),
-                                   wrapping: true))
-                if let installer = backendInstaller {
-                    cards.append(installButton(installer))
-                }
-            }
-        }
-        dashboardSurface.update(title: labels("Quota dashboard", "额度面板"), message: status,
-                                actions: [refreshButton, settingsButton], cards: cards, footerActions: [page, NSView(), quit])
+        return menu.items.isEmpty ? nil : menu
     }
 
     private func providerCard(_ provider: Provider, _ reading: Record) -> NSView {
@@ -223,7 +225,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let stale = pageFailed || apiUnavailable || presentation.isStale(reading)
         let lines = presentation.provider(provider, reading)
         let active: String? = stale ? labels("Stale", "旧数据")
-            : reading.text("plan_label") ?? reading.text("plan") ?? routing.badge(provider.rawValue, labels)
+            : reading.text("plan_label") ?? reading.text("plan") ?? routing.dashboardBadge(provider.rawValue, labels)?.text
         let note = pageFailed ? pageFailureNote(reading)
             : presentation.note(reading) ?? (lines.isEmpty ? labels("No quota reported", "暂无额度读数") : nil)
         var actions: [NSView] = []
@@ -240,17 +242,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         return quotaCard(title: provider.name, subtitle: active, lines: lines, notice: note, stale: stale, actions: actions)
     }
 
-    private func creditCard(_ billing: Billing, _ reading: Record) -> NSView {
-        let pageFailed = billing == .openai && pageFailures.contains(billing.rawValue)
-        let stale = pageFailed || apiUnavailable || presentation.isStale(reading)
-        let lines = presentation.credit(reading)
-        let account = reading.object("organization_identity").text("name")
-        let subtitle = stale ? labels("Stale", "旧数据") : account
-        return quotaCard(title: billing.name, subtitle: subtitle, lines: lines,
-                         notice: pageFailed ? pageFailureNote(reading) : presentation.note(reading), stale: stale,
-                         actions: [ActionButton(labels("Billing", "账单")) { _ in NSWorkspace.shared.open(billing.url) }])
-    }
-
     private func pageFailureNote(_ reading: Record) -> String {
         let message = labels("Website sync failed", "官网读数同步失败")
         guard let time = labels.date(reading.value("observed_at")) else { return message }
@@ -259,18 +250,30 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     private func showDashboard(activate: Bool = true) {
         if dashboard == nil {
-            let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 650),
+            let panel = NSPanel(contentRect: NSRect(origin: .zero, size: DashboardSurface.defaultSize),
                                 styleMask: [.titled, .closable, .resizable, .miniaturizable],
                                 backing: .buffered, defer: false)
-            panel.title = "ai-limit"
+            panel.titleVisibility = .hidden
+            panel.titlebarAppearsTransparent = true
+            panel.appearance = NSAppearance(named: .darkAqua)
+            panel.backgroundColor = dashboardColor(0x15171c)
             panel.contentViewController = dashboardSurface
-            panel.contentMinSize = NSSize(width: 430, height: 360)
+            panel.contentMinSize = NSSize(width: 420, height: 260)
+            if let screen = NSScreen.main {
+                let available = screen.visibleFrame.insetBy(dx: 16, dy: 16)
+                let frame = panel.frame
+                panel.setFrame(NSRect(x: available.midX - min(frame.width, available.width) / 2,
+                                      y: available.midY - min(frame.height, available.height) / 2,
+                                      width: min(frame.width, available.width), height: min(frame.height, available.height)),
+                               display: false)
+            } else {
+                panel.center()
+            }
             panel.isReleasedWhenClosed = false
             panel.hidesOnDeactivate = false
             panel.level = .floating
             panel.delegate = self
-            panel.center()
-            panel.setFrameAutosaveName("AiLimitWidget")
+            panel.setFrameAutosaveName("AiLimitDashboard")
             dashboard = panel
         }
         if !preferences.openDashboard { preferences.openDashboard = true }
