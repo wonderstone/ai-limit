@@ -187,7 +187,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         dashboard?.title = ["AI Limit", version.map { "v\($0)" }].compactMap { $0 }.joined(separator: " ")
         dashboardSurface.update(content, labels: labels, version: badge, routing: routing.summary(labels),
                                 status: message, actions: [refreshButton, settingsButton], emptyAction: install,
-                                open: { NSWorkspace.shared.open($0) }) { [weak self] in
+                                open: { NSWorkspace.shared.open($0) },
+                                detail: { [weak self] source in
+                                    if case .provider(let provider) = source {
+                                        self?.showDetail(provider, endpoint: provider.endpoint)
+                                    }
+                                }) { [weak self] in
             self?.dashboardMenu(for: $0)
         }
     }
@@ -291,7 +296,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
     }
 
-    private func showDetail(_ provider: Provider, endpoint: String) {
+    /// Providers without their own API route (LLM API) show the reading already loaded.
+    private func showDetail(_ provider: Provider, endpoint: String?) {
         detail?.close()
         let surface = QuotaSurface()
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 450, height: 450),
@@ -304,12 +310,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         surface.update(title: provider.name, message: labels("Checking local API…", "正在核对本地 API…"),
                        actions: [], cards: [], footerActions: [])
         panel.makeKeyAndOrderFront(nil)
+        let show: (Record) -> Void = { [weak self] reading in
+            guard let self else { return }
+            let details = [reading.text("source"), labels.date(reading["observed_at"])].compactMap { $0 }
+            surface.update(title: provider.name, message: details.joined(separator: " · "),
+                           actions: [], cards: [providerCard(provider, reading)], footerActions: [])
+        }
+        guard let endpoint else {
+            show(quota?.providers[provider.rawValue] ?? [:])
+            return
+        }
         Task {
             do {
-                let reading = try await api.provider(endpoint)
-                let details = [reading.text("source"), labels.date(reading["observed_at"])].compactMap { $0 }
-                surface.update(title: provider.name, message: details.joined(separator: " · "),
-                               actions: [], cards: [providerCard(provider, reading)], footerActions: [])
+                show(try await api.provider(endpoint))
             } catch {
                 surface.update(title: provider.name, message: labels("Provider query failed", "服务查询失败"),
                                actions: [], cards: [], footerActions: [])
