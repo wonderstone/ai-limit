@@ -259,21 +259,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             panel.backgroundColor = dashboardColor(0x15171c)
             panel.contentViewController = dashboardSurface
             panel.contentMinSize = NSSize(width: 420, height: 260)
-            if let screen = NSScreen.main {
-                let available = screen.visibleFrame.insetBy(dx: 16, dy: 16)
-                let frame = panel.frame
-                panel.setFrame(NSRect(x: available.midX - min(frame.width, available.width) / 2,
-                                      y: available.midY - min(frame.height, available.height) / 2,
-                                      width: min(frame.width, available.width), height: min(frame.height, available.height)),
-                               display: false)
-            } else {
-                panel.center()
-            }
             panel.isReleasedWhenClosed = false
             panel.hidesOnDeactivate = false
             panel.level = .floating
+            panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             panel.delegate = self
-            panel.setFrameAutosaveName("AiLimitDashboard")
+            let restored = panel.setFrameAutosaveName("AiLimitDashboard")
+            let defaultRect = panel.frameRect(forContentRect: NSRect(origin: .zero, size: DashboardSurface.defaultSize))
+            if !restored || panel.frame.width < 420 || panel.frame.height < 260 {
+                if let screen = NSScreen.main ?? NSScreen.screens.first {
+                    let available = screen.visibleFrame.insetBy(dx: 16, dy: 16)
+                    let w = min(defaultRect.width, available.width)
+                    let h = min(defaultRect.height, available.height)
+                    panel.setFrame(NSRect(x: available.midX - w / 2, y: available.midY - h / 2, width: w, height: h),
+                                   display: false)
+                } else {
+                    panel.setFrame(defaultRect, display: false)
+                    panel.center()
+                }
+            }
             dashboard = panel
         }
         if !preferences.openDashboard { preferences.openDashboard = true }
@@ -281,6 +285,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         if activate {
             activateApp()
             dashboard?.makeKeyAndOrderFront(nil)
+            dashboard?.orderFrontRegardless()
         } else {
             dashboard?.orderFront(nil)
         }

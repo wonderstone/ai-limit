@@ -21,7 +21,7 @@ private final class DashboardScroll: NSScrollView {
     let canvas = DashboardCanvas()
 
     init() {
-        super.init(frame: .zero)
+        super.init(frame: NSRect(origin: .zero, size: DashboardSurface.defaultSize))
         drawsBackground = true
         backgroundColor = dashboardColor(0x15171c)
         scrollerStyle = .overlay
