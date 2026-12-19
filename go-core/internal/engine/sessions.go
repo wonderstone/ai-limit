@@ -1,0 +1,220 @@
+package engine
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/wonderstone/ai-limit/go-core/internal/crypto"
+	"github.com/wonderstone/ai-limit/go-core/internal/providers"
+	"github.com/wonderstone/ai-limit/go-core/internal/store"
+)
+
+type browserFiles struct{ home, dir string }
+
+// Keep the input schema separate from providers.Session. A file cannot
+// choose a request destination, set CLIPath or opt into disk writes.
+type browserSession struct {
+	Profile   string    `json:"profile"`
+	Cookie    string    `json:"cookie"`
+	Token     string    `json:"token"`
+	AccountID string    `json:"account_id"`
+	OrgID     string    `json:"organization_id"`
+	Expires   time.Time `json:"expires_at"`
+}
+
+func (b browserFiles) sessions(host string) []providers.Session {
+	now := time.Now()
+	for _, dir := range []string{b.dir, filepath.Join(b.home, ".cache", "ai-limit")} {
+		var records map[string]json.RawMessage
+		err := store.ReadJSON(filepath.Join(dir, "browser-sessions.json"), 1<<20, &records)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || records == nil {
+			return nil
+		}
+		raw, ok := records[host]
+		if !ok {
+			continue
+		}
+		var list []browserSession
+		if json.Unmarshal(raw, &list) != nil {
+			return nil
+		}
+		var sessions []providers.Session
+		for _, v := range list {
+			if !v.Expires.IsZero() && !v.Expires.After(now) {
+				continue
+			}
+			s := providers.Session{Profile: v.Profile, Cookie: v.Cookie, AccountID: v.AccountID, OrgID: v.OrgID}
+			switch host {
+			case "chatgpt.com", "platform.openai.com":
+				s.Token = v.Token
+			case "www.runninghub.ai", "www.runninghub.cn", "runninghub.ai", "runninghub.cn":
+				s.SiteToken = v.Token
+			}
+			if usable(host, s) {
+				sessions = append(sessions, s)
+			}
+		}
+		return sessions
+	}
+	return b.exports(host, now)
+}
+
+func usable(host string, s providers.Session) bool {
+	if strings.ContainsAny(s.Cookie+s.Token+s.SiteToken, "\r\n\x00") {
+		return false
+	}
+	if host == "platform.openai.com" {
+		return s.Token != "" && s.OrgID != ""
+	}
+	if host == "chatgpt.com" && s.Token != "" || s.SiteToken != "" {
+		return true
+	}
+	cookies, err := http.ParseCookie(s.Cookie)
+	if err != nil {
+		return false
+	}
+	names := map[string]bool{}
+	for _, c := range cookies {
+		if c.Value != "" {
+			names[c.Name] = true
+		}
+	}
+	switch host {
+	case "claude.ai":
+		return names["sessionKey"] && names["lastActiveOrg"]
+	case "platform.claude.com":
+		return names["sessionKey"]
+	case "chatgpt.com":
+		for name := range names {
+			if strings.HasPrefix(name, "__Secure-next-auth.session-token") {
+				return true
+			}
+		}
+		return false
+	case "dash.cloudflare.com":
+		return names["vses2"]
+	case "grok.com":
+		return names["sso"] || names["sso-rw"]
+	case "gemini.google.com":
+		return names["SID"] || names["__Secure-1PSID"] || names["__Secure-3PSID"]
+	default:
+		return len(names) > 0
+	}
+}
+
+// Read existing ai-limit export-cookies jobs. Never run the exporter or
+// look at the browser's own cookie database. Each job is one profile.
+func (b browserFiles) exports(host string, now time.Time) []providers.Session {
+	var cfg struct {
+		crypto.CookiePolicy
+		OutputDirs []string `json:"output_dirs"`
+		Schedule   struct {
+			Jobs []struct{ Profile, Domain, Out string } `json:"jobs"`
+		} `json:"schedule"`
+	}
+	if store.ReadJSON(filepath.Join(b.dir, "cookie-export.json"), 128<<10, &cfg) != nil {
+		return nil
+	}
+	var sessions []providers.Session
+	for _, job := range cfg.Schedule.Jobs {
+		domain := strings.TrimLeft(strings.ToLower(strings.TrimSpace(job.Domain)), ".")
+		if domain != host && !strings.HasSuffix(host, "."+domain) {
+			continue
+		}
+		if _, err := cfg.RuleFor(job.Profile, domain); err != nil {
+			continue
+		}
+		path := b.exportPath(job.Out, cfg.OutputDirs)
+		if path == "" {
+			continue
+		}
+		raw, err := store.Read(path, 1<<20)
+		if err != nil {
+			continue
+		}
+		jar := netscape(raw, host, now)
+		selected, err := cfg.Select(job.Profile, domain, jar, now)
+		if err != nil {
+			continue
+		}
+		profile := strings.TrimSpace(job.Profile)
+		if !strings.Contains(profile, "/") {
+			profile = "Chrome/" + profile
+		}
+		req := http.Request{Header: http.Header{}}
+		for i := range selected {
+			req.AddCookie(&selected[i])
+		}
+		s := providers.Session{Profile: profile, Cookie: req.Header.Get("Cookie")}
+		if usable(host, s) {
+			sessions = append(sessions, s)
+		}
+	}
+	return sessions
+}
+
+func (b browserFiles) exportPath(out string, dirs []string) string {
+	expand := func(s string) string {
+		if rel, ok := strings.CutPrefix(s, "~/"); ok {
+			return filepath.Join(b.home, rel)
+		}
+		return s
+	}
+	out = expand(out)
+	name := filepath.Base(out)
+	if !filepath.IsAbs(out) || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".prev") || strings.HasSuffix(name, ".tmp") {
+		return ""
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(out))
+	if err != nil {
+		return ""
+	}
+	for _, dir := range dirs {
+		root, err := filepath.EvalSymlinks(expand(dir))
+		if err != nil || !filepath.IsAbs(root) {
+			continue
+		}
+		if rel, err := filepath.Rel(root, parent); err == nil && filepath.IsLocal(rel) {
+			return filepath.Join(parent, name)
+		}
+	}
+	return ""
+}
+
+// Collectors send a Cookie header to multiple paths on the same origin.
+// Only root-path cookies scoped to that host may enter this header.
+func netscape(raw []byte, host string, now time.Time) []*http.Cookie {
+	var jar []*http.Cookie
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		line = strings.TrimPrefix(strings.TrimSuffix(line, "\r"), "#HttpOnly_")
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		if len(f) != 7 || f[2] != "/" {
+			continue
+		}
+		domain := strings.ToLower(strings.TrimPrefix(f[0], "."))
+		if domain != host && !(f[1] == "TRUE" && strings.HasSuffix(host, "."+domain)) {
+			continue
+		}
+		expires, err := strconv.ParseInt(f[4], 10, 64)
+		if err != nil || expires != 0 && expires <= now.Unix() {
+			continue
+		}
+		c := &http.Cookie{Domain: f[0], Path: "/", Secure: f[3] == "TRUE", Name: f[5], Value: f[6]}
+		if c.Valid() == nil {
+			jar = append(jar, c)
+		}
+	}
+	return jar
+}
