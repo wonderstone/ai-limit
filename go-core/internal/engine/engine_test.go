@@ -1,0 +1,315 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/wonderstone/ai-limit/go-core/internal/model"
+	"github.com/wonderstone/ai-limit/go-core/internal/store"
+)
+
+func config(t *testing.T) Config {
+	home := t.TempDir()
+	return Config{Home: home, ConfigDir: home, Deadline: time.Second, ProviderTimeout: time.Second, CacheTTL: time.Minute, StaleTTL: 900 * time.Second, CodexTTL: 300 * time.Second, CodexDiskTTL: time.Hour, BridgeTTL: 300 * time.Second}
+}
+func testEngine(t *testing.T, c Config, name string, f ProviderFunc) *Engine {
+	t.Helper()
+	e := New(c, Registry{Providers: map[string]ProviderCollector{name: f}})
+	t.Cleanup(e.Close)
+	return e
+}
+func TestDeadlineAndStale(t *testing.T) {
+	c := config(t)
+	c.Deadline = 50 * time.Millisecond
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	good := row{"available": true, "observed_at": model.ISO(time.Now().Add(-30 * time.Second)), "total_usd": 21.5}
+	venice := ProviderFunc(func(ctx context.Context, o Options) (row, error) {
+		if calls.Add(1) > 1 {
+			select {
+			case <-gate:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return good, nil
+	})
+	fast := ProviderFunc(func(context.Context, Options) (row, error) { return row{"available": true}, nil })
+	e := New(c, Registry{Providers: map[string]ProviderCollector{"venice": venice, "claude": fast}, Credits: CreditsFunc(func(context.Context) (model.Records, error) { return model.Records{}, nil })})
+	defer e.Close()
+	defer close(gate)
+	first := e.Quota(t.Context(), false, true)
+	if first.Providers["venice"]["available"] != true {
+		t.Fatal("missing initial reading")
+	}
+	for range 2 {
+		q := e.Quota(t.Context(), false, true)
+		p := q.Providers["venice"]
+		if p["stale"] != true || p["stale_reason"] != "aggregate_timeout" || p["total_usd"] != 21.5 || q.Providers["claude"]["available"] != true {
+			t.Fatal("deadline isolation")
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatal("hung probe duplicated")
+	}
+	if good["stale"] != nil {
+		t.Fatal("collector mutated")
+	}
+}
+func TestProviderContext(t *testing.T) {
+	c := config(t)
+	c.ProviderTimeout = 20 * time.Millisecond
+	done := make(chan struct{})
+	e := testEngine(t, c, "claude", func(ctx context.Context, o Options) (row, error) { <-ctx.Done(); close(done); return nil, ctx.Err() })
+	p := e.Quota(t.Context(), false, true).Providers["claude"]
+	if p["error_class"] != "timeout" {
+		t.Fatal("missing timeout classification")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("context not cancelled")
+	}
+}
+func TestStalePolicy(t *testing.T) {
+	var call atomic.Int32
+	e := testEngine(t, config(t), "venice", func(ctx context.Context, o Options) (row, error) {
+		switch call.Add(1) {
+		case 1:
+			return row{"available": true}, nil
+		case 2:
+			return failure("venice", "network timeout"), nil
+		case 3:
+			return failure("venice", "HTTP 401 auth expired timeout"), nil
+		case 4:
+			return row{"available": true, "observed_at": model.ISO(time.Now().Add(-time.Hour))}, nil
+		default:
+			return failure("venice", "network timeout"), nil
+		}
+	})
+	for i, want := range []bool{false, true, false, false, false} {
+		p := e.Quota(t.Context(), false, true).Providers["venice"]
+		if (p["stale"] == true) != want {
+			t.Fatalf("wrong fallback %d", i)
+		}
+	}
+}
+func TestConcurrentOwnership(t *testing.T) {
+	c := config(t)
+	shared := row{"available": true, "weekly_models": []any{row{"model": "Fable", "remaining_percent": 50}}}
+	e := New(c, Registry{Providers: map[string]ProviderCollector{"claude": ProviderFunc(func(context.Context, Options) (row, error) { return shared, nil })}, Credits: CreditsFunc(func(context.Context) (model.Records, error) {
+		return model.Records{"claude": {"status": "ok", "total": 2}}, nil
+	})})
+	defer e.Close()
+	var wg sync.WaitGroup
+	for i := range 32 {
+		wg.Go(func() {
+			q := e.Quota(t.Context(), false, i%2 == 0)
+			p := q.Providers["claude"]
+			if obj(p["api_credit"])["balance"] != 2.0 {
+				t.Error("missing legacy view")
+			}
+			obj(list(p["weekly_models"])[0])["remaining_percent"] = 0
+			q.APICredits.Providers["claude"]["total"] = 0
+		})
+	}
+	wg.Wait()
+	if shared["api_credit"] != nil || obj(list(shared["weekly_models"])[0])["remaining_percent"] != 50 {
+		t.Fatal("shared data changed")
+	}
+	if !e.Quota(t.Context(), false, false).CacheHit || e.Quota(t.Context(), true, false).CacheHit {
+		t.Fatal("mixed cache slots")
+	}
+}
+func TestCodexCache(t *testing.T) {
+	c := config(t)
+	var calls atomic.Int32
+	fetch := func(ctx context.Context, o Options) (row, error) {
+		calls.Add(1)
+		return row{"available": true, "allow_app_server": o.AllowAppServer, "source": "web"}, nil
+	}
+	e := testEngine(t, c, "codex", fetch)
+	p := e.Provider(t.Context(), "codex", true)
+	if obj(p["cache"])["status"] != "miss" {
+		t.Fatal("initial")
+	}
+	other := testEngine(t, c, "codex", fetch)
+	for _, want := range []string{"disk-hit", "hit"} {
+		if obj(other.Provider(t.Context(), "codex", false)["cache"])["status"] != want {
+			t.Fatal(want)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatal("disk not reused")
+	}
+	stale := model.DiskCache{CachedAt: float64(time.Now().Unix() - 301), Payload: p}
+	if e := store.WriteJSON(other.cfg.CodexPath, stale); e != nil {
+		t.Fatal(e)
+	}
+	testEngine(t, c, "codex", fetch).Provider(t.Context(), "codex", false)
+	if calls.Load() != 2 {
+		t.Fatal("stale disk served")
+	}
+}
+func TestErrorClasses(t *testing.T) {
+	for _, tc := range []struct {
+		code, msg, class string
+		human            bool
+	}{
+		{"", "登录已失效", "auth_expired", true}, {"", "permission denied", "permission_denied", true}, {"", "读取凭据超时", "timeout", false}, {"google_flow_tokens_missing", "expired", "upstream_error", false}, {"gemini_session_missing", "", "not_logged_in", true}, {"", "HTTP 500", "upstream_error", false}, {"", "", "unknown_error", false},
+	} {
+		p := row{"available": false, "error_code": tc.code, "error": tc.msg}
+		annotate("claude", p, false, time.Now())
+		if p["error_class"] != tc.class || p["needs_human"] != tc.human {
+			t.Fatal(tc)
+		}
+	}
+	c := row{"status": "error", "error_code": "chrome_cookie_permission_denied"}
+	annotate("openai", c, true, time.Now())
+	if c["needs_human"] != false || c["human_action"] != nil {
+		t.Fatal(c)
+	}
+}
+func TestWaiting(t *testing.T) {
+	now := time.Now()
+	reset := model.ISO(now.Add(time.Hour))
+	p := row{"available": true, "5h_left": 0, "5h_reset": reset, "buckets": []any{
+		row{"remaining_percent": 0, "reset_time": reset, "entitlement": 0},
+		row{"remaining_percent": 0, "reset_time": reset, "unlimited": true},
+		row{"remaining_percent": 0, "reset_time": reset, "model": "A"},
+		row{"remaining_percent": 0, "reset_time": reset, "model": "A"},
+	}}
+	annotate("copilot", p, false, now)
+	if p["error_class"] != "waiting_reset" || p["needs_human"] != false || strings.Join(p["waiting_reset_buckets"].([]string), ",") != "5h,A" {
+		t.Fatal(p)
+	}
+}
+func TestFlowStreak(t *testing.T) {
+	var calls atomic.Int32
+	e := testEngine(t, config(t), "google_flow", func(context.Context, Options) (row, error) {
+		if calls.Add(1) == 3 {
+			return row{"available": true}, nil
+		}
+		return failure("google_flow", "HTTP 403 expired"), nil
+	})
+	for _, want := range []bool{false, true, false, false} {
+		if e.Provider(t.Context(), "google_flow", false)["needs_human"] != want {
+			t.Fatal("auth streak")
+		}
+	}
+}
+func TestWidget(t *testing.T) {
+	now := time.Now()
+	d := row{"observed_at": model.ISO(now), "5h_left": 0, "7d_left": 20, "source": "browser", "private": "hidden"}
+	w := row{"claude": d}
+	if p := widgetSnapshot("claude", w, "", now); p == nil || p["private"] != nil || p["5h_left"] != 0.0 {
+		t.Fatal("allowlist")
+	}
+	d["5h_reset"] = model.ISO(now.Add(-time.Second))
+	if widgetSnapshot("claude", w, "", now) != nil {
+		t.Fatal("elapsed reset")
+	}
+	g := row{"profile": "Default", "source": "grok.com GrokBuildBilling/GetGrokCreditsConfig", "observed_at": model.ISO(now), "window": "weekly", "left": 50, "reset": model.ISO(now.Add(time.Hour))}
+	w["grok"] = g
+	if widgetSnapshot("grok", w, "Profile 1", now) != nil || widgetSnapshot("grok", w, "Default", now) == nil {
+		t.Fatal("profile")
+	}
+	w["gemini"] = row{"available": true, "observed_at": model.ISO(now), "subscription_status": "active", "left": 50}
+	if widgetSnapshot("gemini", w, "", now) == nil || widgetSnapshot("gemini", w, "", now.Add(301*time.Second)) != nil {
+		t.Fatal("age")
+	}
+}
+func TestRedactionAndRecovery(t *testing.T) {
+	var calls atomic.Int32
+	e := testEngine(t, config(t), "claude", func(context.Context, Options) (row, error) {
+		switch calls.Add(1) {
+		case 1:
+			panic("SECRET")
+		case 2:
+			return nil, errors.New("SECRET")
+		}
+		return row{"available": true}, nil
+	})
+	for i := range 3 {
+		p := e.Provider(t.Context(), "claude", false)
+		data, _ := json.Marshal(p)
+		if strings.Contains(string(data), "SECRET") || p["available"] != (i == 2) {
+			t.Fatal("redaction or recovery")
+		}
+	}
+}
+func TestLocalPages(t *testing.T) {
+	c := config(t)
+	p := store.Pages{Dir: c.ConfigDir}
+	if err := store.WriteJSON(filepath.Join(c.ConfigDir, "api-credit-profiles.json"), row{"openai": store.Binding{Profile: "Chrome/Default", ID: "org", Name: "Org"}}); err != nil {
+		t.Fatal(err)
+	}
+	amount := 0.0
+	if _, err := p.Save(store.Reading{Format: store.PageFormat, Source: store.PageSource("openai"), Provider: "openai", Account: "Org", Total: &amount, Currency: "USD", ObservedAt: model.ISO(time.Now().Add(-time.Hour))}); err != nil {
+		t.Fatal(err)
+	}
+	e := New(c, LocalRegistry(c))
+	defer e.Close()
+	rec := e.Quota(t.Context(), false, true).APICredits.Providers["openai"]
+	if rec["status"] != "stale" || rec["total"] != 0.0 || rec["promotional_balance"] != nil || rec["error_class"] != nil {
+		t.Fatal("page balance")
+	}
+}
+
+func TestStaleWhileRevalidate(t *testing.T) {
+	c := config(t)
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	started := make(chan struct{})
+	e := testEngine(t, c, "venice", func(ctx context.Context, o Options) (row, error) {
+		n := calls.Add(1)
+		if n == 2 {
+			close(started)
+			select {
+			case <-gate:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return row{"available": true, "total_usd": n}, nil
+	})
+	for range 2 {
+		p := e.CachedProvider(t.Context(), "venice")
+		if p["total_usd"] != 1.0 || p["stale"] != nil {
+			t.Fatal("fresh read")
+		}
+	}
+	e.mu.Lock()
+	prior := e.good["venice"]
+	prior.saved = prior.saved.Add(-2 * time.Minute)
+	e.good["venice"] = prior
+	e.mu.Unlock()
+	for range 2 {
+		p := e.CachedProvider(t.Context(), "venice")
+		if p["stale_reason"] != "revalidating" || p["total_usd"] != 1.0 {
+			t.Fatal("expected stale reading")
+		}
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("no revalidation")
+	}
+	e.mu.Lock()
+	f := e.flights["venice"]
+	e.mu.Unlock()
+	close(gate)
+	if f == nil || !f.wait(t.Context(), time.Second) {
+		t.Fatal("revalidation failed")
+	}
+	if p := e.CachedProvider(t.Context(), "venice"); p["total_usd"] != 2.0 || p["stale"] != nil || calls.Load() != 2 {
+		t.Fatal("refresh not published")
+	}
+}

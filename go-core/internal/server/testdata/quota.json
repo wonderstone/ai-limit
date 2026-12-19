@@ -1,0 +1,496 @@
+{
+  "api_credits": {
+    "contract": "api-credit/v1",
+    "providers": {
+      "claude": {
+        "account_identity": {
+          "label": null,
+          "profile": null
+        },
+        "billing_url": "https://platform.claude.com/settings/billing",
+        "binding_status": "unknown",
+        "checked_at": "2026-12-17T05:20:00Z",
+        "contract": "api-credit/v1",
+        "currency": "USD",
+        "error_class": null,
+        "error_code": null,
+        "grants": [
+          {
+            "granted": 100,
+            "remaining": 50
+          }
+        ],
+        "human_action": null,
+        "needs_human": false,
+        "next_grant_at": null,
+        "observed_at": null,
+        "organization_identity": {
+          "id": null,
+          "name": null
+        },
+        "promotional_balance": null,
+        "provider": "claude",
+        "purchased_balance": null,
+        "source": "unavailable",
+        "source_updated_at": null,
+        "status": "ok",
+        "total": 50,
+        "usage_restrictions": null,
+        "waiting_reset": false
+      },
+      "google": {
+        "account_identity": {
+          "label": null,
+          "profile": null
+        },
+        "billing_url": "https://aistudio.google.com/billing",
+        "binding_status": "unknown",
+        "checked_at": "2026-12-17T05:20:00Z",
+        "contract": "api-credit/v1",
+        "currency": null,
+        "error_class": "timeout",
+        "error_code": "aggregate_timeout",
+        "grants": null,
+        "human_action": null,
+        "needs_human": false,
+        "next_grant_at": null,
+        "observed_at": null,
+        "organization_identity": {
+          "id": null,
+          "name": null
+        },
+        "promotional_balance": null,
+        "provider": "google",
+        "purchased_balance": null,
+        "source": "unavailable",
+        "source_updated_at": null,
+        "status": "error",
+        "total": null,
+        "usage_restrictions": null,
+        "waiting_reset": false
+      },
+      "openai": {
+        "account_identity": {
+          "label": null,
+          "profile": null
+        },
+        "billing_url": "https://platform.openai.com/settings/organization/billing/overview",
+        "binding_status": "unknown",
+        "checked_at": "2026-12-17T05:20:00Z",
+        "contract": "api-credit/v1",
+        "currency": null,
+        "error_class": "timeout",
+        "error_code": "aggregate_timeout",
+        "grants": null,
+        "human_action": null,
+        "needs_human": false,
+        "next_grant_at": null,
+        "observed_at": null,
+        "organization_identity": {
+          "id": null,
+          "name": null
+        },
+        "promotional_balance": null,
+        "provider": "openai",
+        "purchased_balance": null,
+        "source": "unavailable",
+        "source_updated_at": null,
+        "status": "error",
+        "total": null,
+        "usage_restrictions": null,
+        "waiting_reset": false
+      }
+    }
+  },
+  "cache_age_seconds": 0.0,
+  "cache_hit": false,
+  "generated_at": "2026-12-17T05:20:00Z",
+  "module": "ai-limit-local-api",
+  "observed_at": "2026-12-17T05:20:00Z",
+  "providers": {
+    "claude": {
+      "5h_left": 92,
+      "5h_reset": null,
+      "7d_left": 54,
+      "7d_left_by_model": {
+        "Fable": 48
+      },
+      "7d_reset": null,
+      "api_credit": {
+        "auto_reload": null,
+        "balance": 50.0,
+        "currency": "USD",
+        "expires_at": null,
+        "granted": 100.0,
+        "next_expiring_tranche": null,
+        "observed_at": null,
+        "org_id": null,
+        "org_name": null,
+        "remaining_percent": 50,
+        "source": "unavailable",
+        "status": "ok",
+        "tranches": [
+          {
+            "granted": 100,
+            "remaining": 50
+          }
+        ]
+      },
+      "api_credit_v1": {
+        "account_identity": {
+          "label": null,
+          "profile": null
+        },
+        "billing_url": "https://platform.claude.com/settings/billing",
+        "binding_status": "unknown",
+        "checked_at": "2026-12-17T05:20:00Z",
+        "contract": "api-credit/v1",
+        "currency": "USD",
+        "error_class": null,
+        "error_code": null,
+        "grants": [
+          {
+            "granted": 100,
+            "remaining": 50
+          }
+        ],
+        "human_action": null,
+        "needs_human": false,
+        "next_grant_at": null,
+        "observed_at": null,
+        "organization_identity": {
+          "id": null,
+          "name": null
+        },
+        "promotional_balance": null,
+        "provider": "claude",
+        "purchased_balance": null,
+        "source": "unavailable",
+        "source_updated_at": null,
+        "status": "ok",
+        "total": 50,
+        "usage_restrictions": null,
+        "waiting_reset": false
+      },
+      "available": true,
+      "cloud_session_credits": {
+        "amount_unit": "dollars",
+        "expired": false,
+        "expires_at": null,
+        "limit": 50.0,
+        "locked_reason": null,
+        "remaining": 11.0,
+        "reported_remaining": 11.0,
+        "source_field": "iguana_necktie",
+        "spendable": true,
+        "used": null
+      },
+      "error_class": null,
+      "human_action": null,
+      "needs_human": false,
+      "observed_at": "2026-12-17T05:20:00Z",
+      "plan": "Pro",
+      "provider": "claude",
+      "source": "browser",
+      "waiting_reset": false,
+      "waiting_reset_buckets": [],
+      "weekly_models": [
+        {
+          "is_active": false,
+          "model": "Fable",
+          "remaining_percent": 48,
+          "reset_time": null,
+          "severity": null,
+          "used_percent": 52,
+          "window": "weekly"
+        }
+      ]
+    },
+    "cloudflare": {
+      "accounts": [
+        {
+          "balance_usd": 4
+        }
+      ],
+      "available": true,
+      "currency": "USD",
+      "error_class": null,
+      "human_action": null,
+      "needs_human": false,
+      "observed_at": "2026-12-17T05:20:00Z",
+      "provider": "cloudflare",
+      "source": "dash.cloudflare.com",
+      "total_usd": 4,
+      "waiting_reset": false,
+      "waiting_reset_buckets": []
+    },
+    "codex": {
+      "5h_left": 75,
+      "5h_reset": null,
+      "7d_left": 80,
+      "7d_reset": null,
+      "allow_app_server": false,
+      "available": true,
+      "bucket_count": 0,
+      "buckets": [],
+      "cache": {
+        "age_seconds": 0,
+        "status": "miss",
+        "ttl_seconds": 300
+      },
+      "credits": {
+        "has_credits": false
+      },
+      "error_class": null,
+      "fallback_reason": null,
+      "five_hour": {
+        "remaining_percent": 75,
+        "reset_time": null,
+        "used_percent": 25,
+        "window": "5h",
+        "window_minutes": 300
+      },
+      "group_count": 0,
+      "groups": [],
+      "human_action": null,
+      "limit_id": null,
+      "needs_human": false,
+      "next_expiring_tranche": null,
+      "observed_at": "2026-12-17T05:20:00Z",
+      "plan": "pro",
+      "primary": {
+        "used_percent": 25,
+        "window_minutes": 300
+      },
+      "provider": "codex",
+      "rate_limit_reached_type": null,
+      "rate_limit_reset_credits": null,
+      "secondary": {
+        "used_percent": 20
+      },
+      "source": "web",
+      "waiting_reset": false,
+      "waiting_reset_buckets": [],
+      "weekly": {
+        "remaining_percent": 80,
+        "reset_time": null,
+        "used_percent": 20,
+        "window": "weekly",
+        "window_minutes": null
+      }
+    },
+    "copilot": {
+      "access_type_sku": null,
+      "available": true,
+      "buckets": [],
+      "entitlement": 12,
+      "error_class": "waiting_reset",
+      "human_action": null,
+      "needs_human": false,
+      "observed_at": "2026-12-17T05:20:00Z",
+      "overage_count": null,
+      "overage_permitted": null,
+      "plan": "free",
+      "plan_label": null,
+      "provider": "copilot",
+      "remaining": 0,
+      "remaining_percent": 0,
+      "reset_time": "2099-01-01T00:00:00Z",
+      "source": "api.github.com copilot_internal/user",
+      "subscription_source": null,
+      "subscription_status": "unknown",
+      "summary": {
+        "entitlement": 12,
+        "remaining": 0,
+        "remaining_percent": 0,
+        "reset_time": "2099-01-01T00:00:00Z"
+      },
+      "unit": null,
+      "used": null,
+      "waiting_reset": true,
+      "waiting_reset_buckets": [
+        "monthly",
+        "summary"
+      ],
+      "window": "monthly"
+    },
+    "deepseek": {
+      "available": true,
+      "balances": [
+        {
+          "currency": "CNY",
+          "total_balance": "12.00"
+        }
+      ],
+      "error_class": null,
+      "human_action": null,
+      "needs_human": false,
+      "observed_at": "2026-12-17T05:20:00Z",
+      "provider": "deepseek",
+      "source": "api.deepseek.com",
+      "waiting_reset": false,
+      "waiting_reset_buckets": []
+    },
+    "gemini": {
+      "available": true,
+      "buckets": [],
+      "cache_age_seconds": null,
+      "cache_stale": false,
+      "cached": false,
+      "error_class": null,
+      "human_action": null,
+      "models": [
+        {
+          "label": "test"
+        }
+      ],
+      "needs_human": false,
+      "observed_at": "2026-12-17T05:20:00Z",
+      "plan": null,
+      "provider": "gemini",
+      "source": "gemini.google.com/usage",
+      "subscription_source": null,
+      "subscription_status": "active",
+      "summary": {},
+      "unavailable_reason": null,
+      "waiting_reset": false,
+      "waiting_reset_buckets": []
+    },
+    "google": {
+      "antigravity": {},
+      "available": true,
+      "buckets": [],
+      "error_class": null,
+      "groups": [
+        {
+          "display_name": "test"
+        }
+      ],
+      "human_action": null,
+      "needs_human": false,
+      "observed_at": "2026-12-17T05:20:00Z",
+      "primary": {},
+      "provider": "google",
+      "source": "google_quota",
+      "summary": {
+        "quota_state": "live",
+        "remaining_percent": 42
+      },
+      "waiting_reset": false,
+      "waiting_reset_buckets": []
+    },
+    "google_flow": {
+      "available": true,
+      "balance_total": 12,
+      "browser_profile": null,
+      "credit_mode": null,
+      "daily_remaining": null,
+      "error_class": null,
+      "human_action": null,
+      "monthly_allowance": null,
+      "needs_human": false,
+      "next_expiring_tranche": null,
+      "observed_at": "2026-12-17T05:20:00Z",
+      "paygate_tier": null,
+      "plan": null,
+      "profile_diagnostics": [],
+      "provider": "google_flow",
+      "reset_at": null,
+      "reset_time": null,
+      "source": "flow.google.com RPC nzlxg",
+      "subscription_credits": 12,
+      "top_up_credits": null,
+      "waiting_reset": false,
+      "waiting_reset_buckets": []
+    },
+    "grok": {
+      "available": true,
+      "error_class": null,
+      "human_action": null,
+      "needs_human": false,
+      "observed_at": "2026-12-17T05:20:00Z",
+      "products": [],
+      "provider": "grok",
+      "remaining_percent": 75,
+      "reset_time": null,
+      "source": "grok.com",
+      "summary": {
+        "remaining_percent": 75,
+        "used_percent": 25,
+        "window": "weekly"
+      },
+      "used_percent": 25,
+      "waiting_reset": false,
+      "waiting_reset_buckets": [],
+      "window": "weekly"
+    },
+    "llm_api": {
+      "available": true,
+      "balances": {
+        "balances": {},
+        "generated_at": "2026-12-17T05:20:00Z"
+      },
+      "error_class": null,
+      "human_action": null,
+      "needs_human": false,
+      "observed_at": "2026-12-17T05:20:00Z",
+      "provider": "llm_api",
+      "source": "configured_api_keys",
+      "waiting_reset": false,
+      "waiting_reset_buckets": []
+    },
+    "runninghub": {
+      "api_type": null,
+      "available": true,
+      "currency": null,
+      "current_task_counts": null,
+      "error_class": null,
+      "human_action": null,
+      "legacy_remain_coins": null,
+      "needs_human": false,
+      "next_expiring_tranche": null,
+      "observed_at": "2026-12-17T05:20:00Z",
+      "point_batches": null,
+      "points_expiring_next": null,
+      "points_expiry_observed_at": null,
+      "points_expiry_source": null,
+      "points_next_expiry": null,
+      "provider": "runninghub",
+      "remain_money": 1.24,
+      "remain_points": 12,
+      "source": "runninghub accountStatus",
+      "waiting_reset": false,
+      "waiting_reset_buckets": []
+    },
+    "venice": {
+      "api_tier": null,
+      "available": true,
+      "bundled_credits": null,
+      "consumption_currency": null,
+      "currency": "USD",
+      "diem": null,
+      "diem_epoch_allocation": null,
+      "diem_remaining_percent": null,
+      "earned_credits": 1,
+      "error_class": null,
+      "human_action": null,
+      "needs_human": false,
+      "observed_at": "2026-12-17T05:20:00Z",
+      "provider": "venice",
+      "source": "api.venice.ai",
+      "total_usd": 2.1,
+      "usd": 1.1,
+      "waiting_reset": false,
+      "waiting_reset_buckets": []
+    }
+  },
+  "widget_bridge": {
+    "age_seconds": null,
+    "cache_file": ".ai-limit-menubar-cache.json",
+    "fresh_providers": [],
+    "healthy": false,
+    "observed_at": null,
+    "status": "missing",
+    "ttl_seconds": 300.0
+  }
+}

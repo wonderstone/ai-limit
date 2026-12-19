@@ -1,0 +1,63 @@
+
+────────────────────────────────────────────────────
+                    Claude Code                     
+
+  Since: 12-17 05:20 UTC  (last 7 days)
+  claude-alpha
+    Calls: 2
+    Input:       45  (cache hit 0%)
+    Output:     2.0K  (62% of total output)
+    Daily avg:     1.0K  (2 days recorded)
+
+  claude-beta
+    Calls: 1
+    Input:      100  (cache hit 60%)
+    Output:     1.2K  (38% of total output)
+    Daily avg:     1.2K  (1 days recorded)
+
+  Total output: 3.2K  |  Net input (non-cache): 85
+
+  Output share
+  alpha  ████████████░░░░░░░░  62%
+  beta   ████████░░░░░░░░░░░░  38%
+
+  Live quota  (independent of --days range)
+  Source: claude.ai usage API  (browser session)
+
+  5-hour window  ██████████████████░░  left 92%  (used 8%)
+
+  7-day window   ███████████░░░░░░░░░  left 54%  (used 46%)
+
+  Fable weekly  ██████████░░░░░░░░░░  left 48%  (used 52%)
+
+
+  API credits
+  OpenAI API  Unknown account
+    Status: error / aggregate_timeout
+    Promotional: Unknown
+    Purchased: Unknown
+    Total: Unknown
+    Source updated: Unknown
+    https://platform.openai.com/settings/organization/billing/overview
+  Claude API  Unknown account
+    Status: ok / unknown
+    Promotional: Unknown
+    Purchased: Unknown
+    Total: $50.00
+    Source updated: Unknown
+    https://platform.claude.com/settings/billing
+      Grant: $50.00 · expires Unknown
+
+────────────────────────────────────────────────────
+                CodeX (OpenAI GPT-5)                
+
+  Data time: 12-17 05:20 UTC  (live (web))
+  Source: chatgpt.com usage API  (browser session)
+  Plan: Pro
+
+  5-hour window  ███████████████░░░░░  left 75%  (used 25%)
+
+  7-day window   ████████████████░░░░  left 80%  (used 20%)
+
+────────────────────────────────────────────────────
+
