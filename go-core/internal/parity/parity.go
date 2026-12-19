@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"math/big"
 	"net/http"
 	"slices"
@@ -20,11 +19,22 @@ import (
 
 const MaxBytes = 8 << 20
 
+// Options controls which differences the comparison allows.
+type Options struct {
+	Tolerance      time.Duration
+	IgnoreCacheAge bool // Ignore differences between numeric values of age_seconds or cache_age_seconds.
+}
+
 // Compare checks the entire JSON tree, including nulls, array order and
 // provider membership. Only wall-clock observations and measured durations
 // may drift. Reset times, expiry dates, configured TTLs and money are exact.
 func Compare(reference, actual []byte, tolerance time.Duration) error {
-	if tolerance < 0 {
+	return CompareWithOptions(reference, actual, Options{Tolerance: tolerance})
+}
+
+// CompareWithOptions compares two JSON snapshots with the supplied options.
+func CompareWithOptions(reference, actual []byte, options Options) error {
+	if options.Tolerance < 0 {
 		return errors.New("negative tolerance")
 	}
 	a, e := decode(reference)
@@ -35,7 +45,7 @@ func Compare(reference, actual []byte, tolerance time.Duration) error {
 	if e != nil {
 		return fmt.Errorf("response: %w", e)
 	}
-	return compare("$", "", a, b, tolerance)
+	return compare("$", "", a, b, options)
 }
 func decode(b []byte) (any, error) {
 	if len(b) > MaxBytes || !utf8.Valid(b) {
@@ -49,7 +59,7 @@ func decode(b []byte) (any, error) {
 	}
 	return v, nil
 }
-func compare(path, key string, a, b any, tol time.Duration) error {
+func compare(path, key string, a, b any, options Options) error {
 	switch x := a.(type) {
 	case map[string]any:
 		y, ok := b.(map[string]any)
@@ -61,7 +71,7 @@ func compare(path, key string, a, b any, tol time.Duration) error {
 			if !ok {
 				return fmt.Errorf("%s.%s: missing key", path, k)
 			}
-			if err := compare(path+"."+k, k, x[k], v, tol); err != nil {
+			if err := compare(path+"."+k, k, x[k], v, options); err != nil {
 				return err
 			}
 		}
@@ -80,7 +90,7 @@ func compare(path, key string, a, b any, tol time.Duration) error {
 			return fmt.Errorf("%s: different array length", path)
 		}
 		for i := range x {
-			if err := compare(fmt.Sprintf("%s[%d]", path, i), "", x[i], y[i], tol); err != nil {
+			if err := compare(fmt.Sprintf("%s[%d]", path, i), "", x[i], y[i], options); err != nil {
 				return err
 			}
 		}
@@ -94,10 +104,10 @@ func compare(path, key string, a, b any, tol time.Duration) error {
 			return nil
 		}
 		switch key {
-		case "observed_at", "generated_at", "checked_at", "points_expiry_observed_at", "cached_at":
+		case "observed_at", "fetched_at", "updated_at", "generated_at", "checked_at", "points_expiry_observed_at", "cached_at":
 			t, e := time.Parse(time.RFC3339Nano, x)
 			u, f := time.Parse(time.RFC3339Nano, y)
-			if e == nil && f == nil && t.Sub(u).Abs() <= tol {
+			if e == nil && f == nil && t.Sub(u).Abs() <= options.Tolerance {
 				return nil
 			}
 		}
@@ -114,18 +124,23 @@ func compare(path, key string, a, b any, tol time.Duration) error {
 		if valid && validY && nx.Cmp(ny) == 0 {
 			return nil
 		}
-		scale := 0.0
+		var unit time.Duration
 		switch key {
-		case "age_seconds", "cache_age_seconds", "duration_seconds", "elapsed_seconds", "cached_at":
-			scale = 1
+		case "age_seconds", "cache_age_seconds":
+			if options.IgnoreCacheAge {
+				return nil
+			}
+			unit = time.Second
+		case "duration_seconds", "elapsed_seconds", "cached_at":
+			unit = time.Second
 		case "duration_ms", "elapsed_ms":
-			scale = 1000
+			unit = time.Millisecond
 		case "hours_to_expire":
-			scale = 1.0 / 3600
+			unit = time.Hour
 		}
-		if valid && validY && scale > 0 && tol > 0 {
-			delta, _ := new(big.Rat).Sub(nx, ny).Float64()
-			if math.Abs(delta) <= tol.Seconds()*scale {
+		if valid && validY && unit > 0 && options.Tolerance > 0 {
+			delta := new(big.Rat).Sub(nx, ny)
+			if delta.Abs(delta).Cmp(big.NewRat(int64(options.Tolerance), int64(unit))) <= 0 {
 				return nil
 			}
 		}

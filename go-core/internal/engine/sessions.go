@@ -29,6 +29,13 @@ type browserSession struct {
 }
 
 func (b browserFiles) sessions(host string) []providers.Session {
+	s, _ := b.lookup(host)
+	return s
+}
+
+// An explicit empty, invalid or expired input must not silently switch
+// accounts by falling through to a menu bar reading.
+func (b browserFiles) lookup(host string) ([]providers.Session, bool) {
 	now := time.Now()
 	for _, dir := range []string{b.dir, filepath.Join(b.home, ".cache", "ai-limit")} {
 		var records map[string]json.RawMessage
@@ -37,7 +44,7 @@ func (b browserFiles) sessions(host string) []providers.Session {
 			continue
 		}
 		if err != nil || records == nil {
-			return nil
+			return nil, true
 		}
 		raw, ok := records[host]
 		if !ok {
@@ -45,7 +52,7 @@ func (b browserFiles) sessions(host string) []providers.Session {
 		}
 		var list []browserSession
 		if json.Unmarshal(raw, &list) != nil {
-			return nil
+			return nil, true
 		}
 		var sessions []providers.Session
 		for _, v := range list {
@@ -63,7 +70,7 @@ func (b browserFiles) sessions(host string) []providers.Session {
 				sessions = append(sessions, s)
 			}
 		}
-		return sessions
+		return sessions, true
 	}
 	return b.exports(host, now)
 }
@@ -113,7 +120,7 @@ func usable(host string, s providers.Session) bool {
 
 // Read existing ai-limit export-cookies jobs. Never run the exporter or
 // look at the browser's own cookie database. Each job is one profile.
-func (b browserFiles) exports(host string, now time.Time) []providers.Session {
+func (b browserFiles) exports(host string, now time.Time) ([]providers.Session, bool) {
 	var cfg struct {
 		crypto.CookiePolicy
 		OutputDirs []string `json:"output_dirs"`
@@ -121,15 +128,17 @@ func (b browserFiles) exports(host string, now time.Time) []providers.Session {
 			Jobs []struct{ Profile, Domain, Out string } `json:"jobs"`
 		} `json:"schedule"`
 	}
-	if store.ReadJSON(filepath.Join(b.dir, "cookie-export.json"), 128<<10, &cfg) != nil {
-		return nil
+	if err := store.ReadJSON(filepath.Join(b.dir, "cookie-export.json"), 128<<10, &cfg); err != nil {
+		return nil, !errors.Is(err, os.ErrNotExist)
 	}
+	configured := false
 	var sessions []providers.Session
 	for _, job := range cfg.Schedule.Jobs {
 		domain := strings.TrimLeft(strings.ToLower(strings.TrimSpace(job.Domain)), ".")
 		if domain != host && !strings.HasSuffix(host, "."+domain) {
 			continue
 		}
+		configured = true
 		if _, err := cfg.RuleFor(job.Profile, domain); err != nil {
 			continue
 		}
@@ -159,7 +168,7 @@ func (b browserFiles) exports(host string, now time.Time) []providers.Session {
 			sessions = append(sessions, s)
 		}
 	}
-	return sessions
+	return sessions, configured
 }
 
 func (b browserFiles) exportPath(out string, dirs []string) string {

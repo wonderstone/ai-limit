@@ -53,6 +53,23 @@ Only unexpired cookies valid for the target host and root path are used.
 The engine never runs the exporter. A browser login alone does not provide
 the Go process with a session.
 
+When no session input is configured for a host, the live registry can read
+quota records from the menu bar app's existing local cache. An empty, expired
+or malformed session entry or a matching export job blocks that fallback.
+Copilot uses the cache only when all three token variables are empty.
+Cloudflare honors a pinned account, and Flow checks the configured Google
+profile. Billing snapshots require the exact account and organization and
+the same reuse permissions as live probes. Authentication failures remain
+visible. No browser credentials are recovered from these records.
+
+Copilot and Cloudflare use the menu snapshot's explicit `cached_at` time
+when a row lacks its own observation time. The snapshot must be healthy
+and the reading at most 300 seconds old. A menu refresh can carry over
+an older row, so this clock cannot prove when the provider last responded.
+Flow retains its individual timestamp and `widget-hit` cache metadata.
+Billing uses a 600-second limit for balances and 1080 seconds for auth
+failures. These clocks and cache metadata may differ from direct probes.
+
 ## Shadow comparison
 
 With Python running on port 17655, run these commands from `go-core`
@@ -71,14 +88,19 @@ loop, notifications, PID and state files, and Codex disk cache writes.
 The comparator checks 11 pairs of HTTP responses and writes one JSON
 report. Exit codes are 0 for a match, 1 for mismatch or request failure,
 and 2 for invalid arguments. Defaults are `--timeout 15s` per request and
-`--tolerance 5s` for designated time fields. A report can flag differences
+`--tolerance 5s` for designated time fields, including RFC 3339
+`observed_at`, `fetched_at`, `updated_at` and numeric cache ages.
+`--ignore-cache-age` skips only numeric differences in `age_seconds` and
+`cache_age_seconds`. Missing keys, different types, cache status and other
+timestamps still undergo comparison. A report can flag differences
 in session availability, real usage, or cache state even on the same host.
 
 `parity.Compare(pythonJSON, goJSON, tolerance)` compares two snapshots.
 `parity.Check(ctx, server.Handler{Engine: e}, path, status, pythonJSON, tolerance)`
 checks a handler directly. Use synthetic sessions or approved local inputs.
 The comparator checks exact decimal values, provider names, arrays, nulls
-and key sets. Only named observation clocks and measured durations use
+and key sets. A match means JSON parity under the reported settings.
+Whitespace and object key order have no effect. Only named observation clocks and measured durations use
 the tolerance. Quota resets, grant expiry times and TTLs remain exact.
 The aggregate fixture in `internal/server/testdata` was captured from
 `_serve_quota_payload(fresh=True)` at `0c26a8b` with all external calls

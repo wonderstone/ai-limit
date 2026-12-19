@@ -34,9 +34,10 @@ type check struct {
 }
 
 type report struct {
-	Match     bool    `json:"match"`
-	Tolerance string  `json:"tolerance"`
-	Checks    []check `json:"checks"`
+	Match          bool    `json:"match"`
+	Tolerance      string  `json:"tolerance"`
+	IgnoreCacheAge bool    `json:"ignore_cache_age,omitempty"`
+	Checks         []check `json:"checks"`
 }
 
 type response struct {
@@ -64,7 +65,7 @@ func fetch(client *http.Client, endpoint string) response {
 	return r
 }
 
-func compare(client *http.Client, pythonURL, goURL, path string, tolerance time.Duration) check {
+func compare(client *http.Client, pythonURL, goURL, path string, options parity.Options) check {
 	// Probe the same path at the same time to minimize clock skew, but
 	// finish each pair before starting the next set of provider probes.
 	var py, goAPI response
@@ -82,7 +83,7 @@ func compare(client *http.Client, pythonURL, goURL, path string, tolerance time.
 	case py.status != http.StatusOK || goAPI.status != http.StatusOK:
 		c.Error = "expected HTTP 200 from both servers"
 	default:
-		if err := parity.Compare(py.body, goAPI.body, tolerance); err != nil {
+		if err := parity.CompareWithOptions(py.body, goAPI.body, options); err != nil {
 			c.Error = err.Error()
 		}
 	}
@@ -103,6 +104,7 @@ func run(args []string, out, stderr io.Writer, transport http.RoundTripper) int 
 	goURL := flags.String("go-url", "http://127.0.0.1:17665", "Go API base URL")
 	timeout := flags.Duration("timeout", 15*time.Second, "timeout per request")
 	tolerance := flags.Duration("tolerance", 5*time.Second, "allowed drift for observation times and durations")
+	ignoreCacheAge := flags.Bool("ignore-cache-age", false, "ignore numeric differences in age_seconds and cache_age_seconds")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -118,10 +120,11 @@ func run(args []string, out, stderr io.Writer, transport http.RoundTripper) int 
 		Timeout:       *timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	result := report{Match: true, Tolerance: tolerance.String()}
+	options := parity.Options{Tolerance: *tolerance, IgnoreCacheAge: *ignoreCacheAge}
+	result := report{Match: true, Tolerance: tolerance.String(), IgnoreCacheAge: *ignoreCacheAge}
 	py, goAPI := strings.TrimRight(*pythonURL, "/"), strings.TrimRight(*goURL, "/")
 	for _, path := range paths {
-		c := compare(client, py, goAPI, path, *tolerance)
+		c := compare(client, py, goAPI, path, options)
 		result.Checks = append(result.Checks, c)
 		result.Match = result.Match && c.Match
 	}

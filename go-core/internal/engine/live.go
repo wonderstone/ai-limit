@@ -78,6 +78,11 @@ func newLiveRegistry(c Config, client *http.Client) Registry {
 	p["copilot"] = ProviderFunc(func(ctx context.Context, o Options) (row, error) {
 		s, err := providers.ResolveCopilotSession(env)
 		if err != nil {
+			if env["COPILOT_GITHUB_TOKEN"] == "" && env["GH_TOKEN"] == "" && env["GITHUB_TOKEN"] == "" {
+				if d := menuQuota(o.widget, "copilot", "", time.Now()); d != nil {
+					return d, nil
+				}
+			}
 			return missing("copilot"), nil
 		}
 		return Bind("copilot", u.Copilot, s).Collect(ctx, o)
@@ -156,12 +161,16 @@ func newLiveRegistry(c Config, client *http.Client) Registry {
 		return missing("claude"), nil
 	})
 	p["cloudflare"] = ProviderFunc(func(ctx context.Context, o Options) (row, error) {
-		sessions := browser.sessions("dash.cloudflare.com")
+		sessions, configured := browser.lookup("dash.cloudflare.com")
+		id := strings.TrimSpace(os.Getenv("CLOUDFLARE_ACCOUNT_ID"))
+		if !configured {
+			return menuQuota(o.widget, "cloudflare", id, time.Now()), nil
+		}
 		if len(sessions) == 0 {
 			return nil, nil
 		}
 		for i := range sessions {
-			if id := strings.TrimSpace(os.Getenv("CLOUDFLARE_ACCOUNT_ID")); id != "" {
+			if id != "" {
 				sessions[i].AccountID = id
 			}
 		}
@@ -196,24 +205,33 @@ func newLiveRegistry(c Config, client *http.Client) Registry {
 		return Bind("gemini", u.Gemini, s[0]).Collect(ctx, o)
 	})
 	p["google_flow"] = ProviderFunc(func(ctx context.Context, o Options) (row, error) {
-		google, _ := pages.Binding("google")
-		return BindFlow(b.GoogleFlow, browser.sessions("flow.google.com"), google.Profile).Collect(ctx, o)
+		google, err := pages.Binding("google")
+		sessions, configured := browser.lookup("flow.google.com")
+		if !configured && err == nil {
+			return menuQuota(o.widget, "google_flow", google.Profile, time.Now()), nil
+		}
+		return BindFlow(b.GoogleFlow, sessions, google.Profile).Collect(ctx, o)
 	})
-	billing := CreditsFunc(func(ctx context.Context) (model.Records, error) {
+	billing := widgetCreditsFunc(func(ctx context.Context, w store.Widget) (model.Records, error) {
 		sessions := map[string]credits.Session{}
+		snapshots := model.Records{}
 		for name, host := range map[string]string{"openai": "platform.openai.com", "claude": "platform.claude.com", "google": "me.developers.google.com"} {
 			binding, err := pages.Binding(name)
 			if err != nil || binding.Profile == "" || binding.ID == "" || (name != "claude" && !binding.Allowed) {
 				continue
 			}
-			for _, s := range browser.sessions(host) {
+			inputs, configured := browser.lookup(host)
+			if !configured {
+				snapshots[name] = obj(obj(w.Data["api_credits_v1"])[name])
+			}
+			for _, s := range inputs {
 				if s.Profile == binding.Profile {
 					sessions[name] = s
 					break
 				}
 			}
 		}
-		return BindCredits(b.APIBalances, dir, sessions).CollectCredits(ctx)
+		return b.APIBalancesWithSnapshots(ctx, dir, sessions, false, snapshots), nil
 	})
 	return Registry{Providers: p, Credits: billing}
 }

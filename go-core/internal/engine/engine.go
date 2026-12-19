@@ -159,7 +159,7 @@ func (e *Engine) submit(name string, o Options, w store.Widget) *flight {
 		}()
 		if name == "api_credits" {
 			if e.reg.Credits != nil {
-				records, err := e.reg.Credits.CollectCredits(ctx)
+				records, err := collectCredits(ctx, e.reg.Credits, w)
 				if err == nil && ctx.Err() == nil {
 					f.credits = model.Clone(records)
 				}
@@ -186,6 +186,7 @@ func (e *Engine) collect(ctx context.Context, name string, o Options, w store.Wi
 	if collector == nil {
 		return missing(name)
 	}
+	o.widget = w
 	p, err := collector.Collect(ctx, o)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -436,10 +437,6 @@ func (e *Engine) Quota(ctx context.Context, allow, fresh bool) model.Quota {
 		records = timeoutRecords(now)
 	}
 	for name, r := range records {
-		if b := w.BridgeCredit(name, r, now); b != nil {
-			r = b
-			records[name] = r
-		}
 		annotate(name, r, true, now)
 	}
 	if p, c := providers["claude"], records["claude"]; p != nil && c != nil {

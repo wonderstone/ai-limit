@@ -101,10 +101,17 @@ func LocalAccessError(b Binding, code string, now time.Time) Data {
 // network failures. Auth failures age from checked_at even if a retained
 // balance has a much older observed_at.
 func BridgeFallback(local, row Data, now time.Time) Data {
-	if local["status"] != "error" || str(local["provider"]) != str(row["provider"]) {
+	if local["status"] != "error" {
 		return nil
 	}
 	if !localDenial(str(local["error_code"])) {
+		return nil
+	}
+	return boundSnapshot(local, row, now)
+}
+
+func boundSnapshot(local, row Data, now time.Time) Data {
+	if str(local["provider"]) != str(row["provider"]) {
 		return nil
 	}
 	if str(obj(local["account_identity"])["profile"]) == "" || str(obj(local["organization_identity"])["id"]) == "" {

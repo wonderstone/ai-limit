@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/wonderstone/ai-limit/go-core/internal/model"
+	"github.com/wonderstone/ai-limit/go-core/internal/store"
 )
 
 // Options is scoped to a single probe. Required means a direct endpoint
@@ -14,6 +15,7 @@ import (
 type Options struct {
 	AllowAppServer bool
 	Required       bool
+	widget         store.Widget // immutable snapshot shared by the probes for one request
 }
 
 // ProviderCollector returns the public, unannotated provider payload. A nil
@@ -40,6 +42,32 @@ func (f ProviderFunc) Collect(ctx context.Context, o Options) (model.Object, err
 type CreditsFunc func(context.Context) (model.Records, error)
 
 func (f CreditsFunc) CollectCredits(ctx context.Context) (model.Records, error) { return f(ctx) }
+
+type widgetCreditsFunc func(context.Context, store.Widget) (model.Records, error)
+
+func (f widgetCreditsFunc) CollectCredits(ctx context.Context) (model.Records, error) {
+	return f(ctx, store.Widget{})
+}
+
+// A live collector applies the bridge before probing, while it knows which
+// hosts have explicit inputs. A second fallback could undo an explicit opt-out.
+func collectCredits(ctx context.Context, collector CreditsCollector, w store.Widget) (model.Records, error) {
+	if live, ok := collector.(widgetCreditsFunc); ok {
+		return live(ctx, w)
+	}
+	records, err := collector.CollectCredits(ctx)
+	if err != nil {
+		return nil, err
+	}
+	records = maps.Clone(records)
+	now := time.Now()
+	for name, r := range records {
+		if b := w.BridgeCredit(name, r, now); b != nil {
+			records[name] = b
+		}
+	}
+	return records, nil
+}
 
 // Bind adapts a session-based method such as client.DeepSeek without coupling
 // this package to the session type. Supply a separate session for each service.
