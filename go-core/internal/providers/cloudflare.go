@@ -9,6 +9,7 @@ import (
 )
 
 const CloudflareDashAPI = "https://dash.cloudflare.com/api/v4"
+const CloudflareSource = "dash.cloudflare.com ai-gateway/billing/credit-balance"
 
 var cloudflareAccountID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
@@ -118,7 +119,7 @@ func (c *Client) Cloudflare(ctx context.Context, s Session) (Data, error) {
 		total = decimalRound(num(total), 2)
 	}
 	return Data{
-		"source": "dash.cloudflare.com ai-gateway/billing/credit-balance", "browser_profile": s.Profile,
+		"source": CloudflareSource, "browser_profile": s.Profile,
 		"currency": "USD", "total_usd": total, "available": num(total) > 0, "accounts": results,
 	}, nil
 }

@@ -11,6 +11,7 @@ import (
 )
 
 const CopilotUserURL = "https://api.github.com/copilot_internal/user"
+const CopilotSource = "api.github.com copilot_internal/user"
 
 var copilotPlanLabels = map[string]string{
 	"individual": "Pro", "individual_pro": "Pro", "individual_pro_plus": "Pro+", "individual_max": "Max",
@@ -191,29 +192,7 @@ func normalizeCopilot(body []byte) (Data, error) {
 	if json.Unmarshal(body, &response) != nil || bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
 		return nil, fail("copilot_invalid_response", false)
 	}
-	var sku, plan, label any
-	if value, ok := response.SKU.(string); ok {
-		sku = strings.ToLower(strings.TrimSpace(value))
-	}
-	source := "copilot_plan"
-	if response.SKU != nil && sku != "" {
-		// Even a malformed supplied SKU must not restore a cancelled plan.
-		source = "access_type_sku"
-		plan = sku
-	} else if p, ok := response.Plan.(string); ok {
-		plan = strings.ToLower(strings.TrimSpace(p))
-	}
-	status := "unknown"
-	switch str(plan) {
-	case "free", "free_limited_copilot":
-		status, label = "free", "Free"
-	case "none":
-		status, label = "inactive", "None"
-	default:
-		if l, ok := copilotPlanLabels[str(plan)]; ok {
-			status, label = "active", l
-		}
-	}
+	sku, plan, label, source, status := CopilotPlan(response.SKU, response.Plan)
 	reset := response.UTC
 	if str(reset) == "" {
 		reset = response.Reset
@@ -259,10 +238,37 @@ func normalizeCopilot(body []byte) (Data, error) {
 		summary[key] = primary[key]
 	}
 	return Data{
-		"source": "api.github.com copilot_internal/user", "available": available,
+		"source": CopilotSource, "available": available,
 		"subscription_status": status, "subscription_source": source, "access_type_sku": sku,
 		"reported_plan": response.Plan, "login": response.Login, "plan": plan, "plan_label": label,
 		"token_based_billing": credits, "unit": unit, "reset_time": reset,
 		"primary": primary, "buckets": buckets, "summary": summary,
 	}, nil
+}
+
+// CopilotPlan applies the same SKU precedence to API and menu bar readings.
+func CopilotPlan(rawSKU, reported any) (sku, plan, label any, source, status string) {
+	if value, ok := rawSKU.(string); ok {
+		sku = strings.ToLower(strings.TrimSpace(value))
+	}
+	source = "copilot_plan"
+	if rawSKU != nil && sku != "" {
+		// Even a malformed supplied SKU must not restore a cancelled plan.
+		source = "access_type_sku"
+		plan = sku
+	} else if p, ok := reported.(string); ok {
+		plan = strings.ToLower(strings.TrimSpace(p))
+	}
+	status = "unknown"
+	switch str(plan) {
+	case "free", "free_limited_copilot":
+		status, label = "free", "Free"
+	case "none":
+		status, label = "inactive", "None"
+	default:
+		if l, ok := copilotPlanLabels[str(plan)]; ok {
+			status, label = "active", l
+		}
+	}
+	return sku, plan, label, source, status
 }

@@ -94,6 +94,44 @@ func TestMismatchReport(t *testing.T) {
 	}
 }
 
+func TestCacheAgeFlags(t *testing.T) {
+	transport := transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Host == "127.0.0.1:17665" {
+			return reply(200, `{"fetched_at":"2026-01-01T00:00:03Z","cache":{"age_seconds":10}}`), nil
+		}
+		return reply(200, `{"fetched_at":"2026-01-01T00:00:00Z","cache":{"age_seconds":0}}`), nil
+	})
+	for _, c := range []struct {
+		name      string
+		args      []string
+		ignored   bool
+		tolerance string
+		mismatch  string
+	}{
+		{"default", nil, false, "5s", "$.cache.age_seconds"},
+		{"within tolerance", []string{"--tolerance", "10s"}, false, "10s", ""},
+		{"ignore age", []string{"--ignore-cache-age"}, true, "5s", ""},
+		{"timestamp still checked", []string{"--ignore-cache-age", "--tolerance", "2s"}, true, "2s", "$.fetched_at"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var out bytes.Buffer
+			var result report
+			wantMatch := c.mismatch == ""
+			code := run(c.args, &out, io.Discard, transport)
+			if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+				t.Fatalf("invalid report (exit %d): %v", code, err)
+			}
+			if (code == 0) != wantMatch || result.Match != wantMatch || result.IgnoreCacheAge != c.ignored ||
+				result.Tolerance != c.tolerance || len(result.Checks) != len(paths) {
+				t.Fatalf("unexpected result (exit %d): %+v", code, result)
+			}
+			if !wantMatch && !strings.HasPrefix(result.Checks[0].Error, c.mismatch+":") {
+				t.Fatalf("expected mismatch at %s, got %s", c.mismatch, result.Checks[0].Error)
+			}
+		})
+	}
+}
+
 func TestInvalidFlags(t *testing.T) {
 	for _, args := range [][]string{{"--timeout", "0"}, {"--tolerance", "-1s"}, {"--python-url", "not-a-url"}, {"--go-url", "http://localhost/?fresh=1"}} {
 		if run(args, io.Discard, io.Discard, nil) != 2 {
