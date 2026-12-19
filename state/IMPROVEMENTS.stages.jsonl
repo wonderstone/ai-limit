@@ -9,3 +9,8 @@
 {"at": "2026-12-17T15:21:03+13:00", "card": "23", "holder": "air-antigravity-ai-limit", "stage": "review", "vendor": "google", "verdict": "pass", "who": "controller"}
 {"at": "2026-12-17T15:21:26+13:00", "card": "23", "holder": "air-antigravity-ai-limit", "stage": "observe", "vendor": "google", "waiting_kind": "owner", "waiting_on": "Tristan 同意在 Air Chrome 开标签页做 10s 保活实验", "who": "controller"}
 {"at": "2026-12-17T15:28:51+13:00", "card": "23", "stage": "done", "who": "controller"}
+{"at": "2026-12-20T07:11:04+13:00", "card": "24", "stage": "implement", "who": "controller"}
+{"at": "2026-12-20T07:11:04+13:00", "card": "24", "holder": "codex:high", "note": "双路 Codex 并行开发中：Slice A（model/store/engine/server/daemon/cmd/parity）+ Slice B（crypto/credits/providers）", "stage": "implement", "who": "controller"}
+{"at": "2026-12-20T07:25:21+13:00", "card": "24", "holder": "codex:high", "note": "Slice B 完工提交（55 个纯 Go 文件、94 竞态测 + 16 子测全绿、81-86% 覆盖率），等 Slice A 完工后合入接线并送跨厂商复审", "stage": "implement", "who": "controller"}
+{"at": "2026-12-20T07:44:43+13:00", "card": "24", "holder": "google:flash-reviewer", "note": "12个纯Go包全部接线完成（199测-race全绿、0第三方依赖），已送跨厂商复审并实跑 Air 真机影子对拍", "stage": "review", "who": "controller"}
+{"at": "2026-12-20T07:47:49+13:00", "card": "24", "holder": "air-antigravity-ai-limit", "note": "12个纯Go包(97文件/199竞态测/0第三方依赖)跨厂复审PASS并合入推送；Air真机对拍11/11 HTTP 200(4/11精确一致)，交接补齐2字段+Cookie后切流", "stage": "acceptance", "verdict": "pass", "who": "controller"}
