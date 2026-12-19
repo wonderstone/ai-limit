@@ -53,7 +53,9 @@ func menuQuota(w store.Widget, name, pin string, now time.Time) row {
 		return nil
 	}
 	raw["observed_at"] = at
-	return Normalize(name, raw, Options{}, now)
+	p := Normalize(name, raw, Options{}, now)
+	widgetStale(p, d)
+	return p
 }
 
 // Reject missing fields and nested objects in scalar positions. Menu data

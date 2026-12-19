@@ -13,8 +13,8 @@ import (
 
 const (
 	Module         = "ai-limit-local-api"
-	Version        = "0.3.88"
-	Build          = "392"
+	Version        = "0.4.0"
+	Build          = "393"
 	CreditContract = "api-credit/v1"
 	MaxGrants      = 256
 )

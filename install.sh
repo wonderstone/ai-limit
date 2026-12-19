@@ -11,7 +11,7 @@
 #   # 卸载
 #   curl -fsSL https://raw.githubusercontent.com/zhuchenxi113/ai-limit/main/install.sh | bash -s -- --uninstall
 #
-# 流程：从 GitHub Releases 获取最新 DMG → 挂载 → 复制到 /Applications → 注册开机自启 → 卸载挂载 → 清理
+# 从 GitHub Releases 安装签名菜单栏 App 及配套 Go 后端。
 
 set -euo pipefail
 
@@ -33,7 +33,7 @@ warn()  { printf "  \033[33m!\033[0m %s\n" "$*"; }
 die()   { printf "\n\033[31merror:\033[0m %s\n" "$*" >&2; exit 1; }
 
 # ── 环境检查 ─────────────────────────────────────────────────────────────────
-[[ "$(uname)" == "Darwin" ]] || die "仅支持 macOS"
+[[ "$(uname -s)" == Darwin ]] || die "仅支持 macOS"
 
 # ── 卸载模式 ─────────────────────────────────────────────────────────────────
 if [[ "$MODE" == "--uninstall" ]]; then
@@ -88,6 +88,7 @@ if [[ "$MODE" == "--daemon" ]]; then
 fi
 
 # ── 菜单栏 App 模式（默认）───────────────────────────────────────────────────
+[[ "$MODE" == app ]] || die "用法：$0 [--daemon|--uninstall]"
 
 # ── 获取最新 Release 下载链接 ────────────────────────────────────────────────
 info "查询最新版本…"
@@ -107,78 +108,87 @@ DMG_URL=$(printf '%s' "$RELEASE_JSON" | grep '"browser_download_url"' | grep '\.
 
 ok "最新版本：${VERSION}"
 
-# ── 下载 DMG ─────────────────────────────────────────────────────────────────
+# ── 下载及验证签名 ─────────────────────────────────────────────────────────
 TMP_DIR=$(mktemp -d -t ai-limit-install)
-DMG_PATH="${TMP_DIR}/ai-limit.dmg"
-trap 'rm -rf "$TMP_DIR"' EXIT
-
+DMG_PATH="$TMP_DIR/ai-limit.dmg"
+MOUNT_POINT="$TMP_DIR/mount"
+APP_STAGE=
+MOUNTED=0
+cleanup() {
+  if (( MOUNTED )); then
+    hdiutil detach "$MOUNT_POINT" -quiet || true
+  fi
+  rm -rf "$TMP_DIR"
+  if [[ -n "$APP_STAGE" ]]; then
+    rm -rf "$APP_STAGE"
+  fi
+}
+trap cleanup EXIT
 info "下载 DMG（${DMG_URL##*/}）…"
 curl -fsSL --progress-bar -o "$DMG_PATH" "$DMG_URL"
-ok "下载完成"
-
-# ── 挂载 DMG ─────────────────────────────────────────────────────────────────
-info "挂载磁盘映像…"
-MOUNT_POINT=$(mktemp -d -t ai-limit-mount)
-hdiutil attach "$DMG_PATH" -nobrowse -noverify -noautoopen -mountpoint "$MOUNT_POINT" \
+mkdir "$MOUNT_POINT"
+hdiutil attach "$DMG_PATH" -nobrowse -readonly -noautoopen -mountpoint "$MOUNT_POINT" \
   >/dev/null 2>&1 || die "挂载失败"
+MOUNTED=1
 
-# ── 复制 App ─────────────────────────────────────────────────────────────────
-SRC="${MOUNT_POINT}/${APP_NAME}"
-[[ -d "$SRC" ]] || die "DMG 中未找到 ${APP_NAME}"
+SRC="$MOUNT_POINT/$APP_NAME"
+TARGET="$INSTALL_DIR/$APP_NAME"
+[[ -d "$SRC" ]] || die "DMG 中未找到 $APP_NAME"
+TEAM_ID="${AI_LIMIT_TEAM_ID:-N86HJH9M97}"
+[[ "$TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || die "签名 Team ID 无效"
+REQUIREMENT="identifier \"com.zhuchenxi.ai-limit\" and anchor apple generic and certificate leaf[subject.OU] = \"$TEAM_ID\""
+codesign --verify --deep --strict -R "=$REQUIREMENT" "$SRC"
+lipo -verify_arch "$(uname -m)" "$SRC/Contents/MacOS/ai-limit" || die "此版本不支持当前 Mac 架构"
 
-if [[ -d "${INSTALL_DIR}/${APP_NAME}" ]]; then
-  info "检测到旧版本，先停止并移除…"
-  pkill -x "ai-limit" 2>/dev/null || true
-  rm -rf "${INSTALL_DIR}/${APP_NAME}"
+APP_STAGE=$(mktemp -d "$INSTALL_DIR/.ai-limit-install.XXXXXX")
+ditto "$SRC" "$APP_STAGE/$APP_NAME"
+codesign --verify --deep --strict -R "=$REQUIREMENT" "$APP_STAGE/$APP_NAME"
+if [[ -x "$APP_STAGE/$APP_NAME/Contents/Resources/install-api-agent.sh" ]]; then
+  info "安装 Go 命令及本地额度服务…"
+  "$APP_STAGE/$APP_NAME/Contents/Resources/install-api-agent.sh" --bundled
 fi
 
-info "安装到 ${INSTALL_DIR}…"
-cp -R "$SRC" "${INSTALL_DIR}/"
+UPGRADE=0
+if [[ -d "$TARGET" ]]; then
+  UPGRADE=1
+  pkill -f '^/Applications/ai-limit\.app/Contents/MacOS/ai-limit($| )' 2>/dev/null || true
+  mv "$TARGET" "$APP_STAGE/previous.app"
+fi
+if ! mv "$APP_STAGE/$APP_NAME" "$TARGET"; then
+  if (( UPGRADE )) && ! mv "$APP_STAGE/previous.app" "$TARGET"; then
+    backup="$APP_STAGE/previous.app"
+    APP_STAGE=
+    die "无法恢复旧版本。备份位于 $backup"
+  fi
+  die "无法安装 $TARGET"
+fi
+ok "ai-limit ${VERSION} 已安装到 $TARGET"
 
-# ── 卸载挂载 ─────────────────────────────────────────────────────────────────
-hdiutil detach "$MOUNT_POINT" -quiet 2>/dev/null || true
-
-ok "ai-limit ${VERSION} 已安装到 ${INSTALL_DIR}/${APP_NAME}"
-
-# ── 注册开机自启 ─────────────────────────────────────────────────────────────
-info "注册开机自启…"
-APP_EXEC="${INSTALL_DIR}/${APP_NAME}/Contents/MacOS/ai-limit"
-mkdir -p "$(dirname "$LAUNCH_AGENT_PLIST")"
-
-cat > "$LAUNCH_AGENT_PLIST" << PLIST
+# ── 首次安装时注册开机自启 ──────────────────────────────────────────────────
+if (( ! UPGRADE )) && [[ ! -e "$LAUNCH_AGENT_PLIST" ]]; then
+  info "注册开机自启…"
+  APP_EXEC="$TARGET/Contents/MacOS/ai-limit"
+  mkdir -p "$(dirname "$LAUNCH_AGENT_PLIST")"
+  cat > "$LAUNCH_AGENT_PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key>
-    <string>${LAUNCH_AGENT_LABEL}</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>${APP_EXEC}</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <false/>
-    <key>StandardOutPath</key>
-    <string>$HOME/.ai-limit-launchd.log</string>
-    <key>StandardErrorPath</key>
-    <string>$HOME/.ai-limit-launchd.log</string>
+  <key>Label</key><string>$LAUNCH_AGENT_LABEL</string>
+  <key>ProgramArguments</key><array><string>$APP_EXEC</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><false/>
+  <key>StandardOutPath</key><string>$HOME/.ai-limit-launchd.log</string>
+  <key>StandardErrorPath</key><string>$HOME/.ai-limit-launchd.log</string>
 </dict>
 </plist>
 PLIST
-
-launchctl bootstrap "gui/$(id -u)" "$LAUNCH_AGENT_PLIST" 2>/dev/null || \
-  warn "自动注册失败（首次启动 App 时会自动重试）"
-ok "已注册开机自启（登录时自动启动）"
-
-# ── 提示 ──────────────────────────────────────────────────────────────────────
-printf "\n"
-warn "首次启动提示（App 尚未公证）："
-printf "    右键点击 ai-limit.app → 打开 → 仍要打开\n"
-printf "\n"
-info "当前即可启动："
-printf "    open \"${INSTALL_DIR}/${APP_NAME}\"\n"
-printf "\n"
-info "下次登录时自动启动，无需手动操作。"
+  launchctl enable "gui/$(id -u)/$LAUNCH_AGENT_LABEL"
+  if launchctl bootstrap "gui/$(id -u)" "$LAUNCH_AGENT_PLIST"; then
+    ok "已注册开机自启"
+  else
+    warn "开机自启注册失败，可在 App 设置中重试"
+  fi
+fi
+open -a "$TARGET"
 info "卸载: curl -fsSL https://raw.githubusercontent.com/zhuchenxi113/ai-limit/main/install.sh | bash -s -- --uninstall"

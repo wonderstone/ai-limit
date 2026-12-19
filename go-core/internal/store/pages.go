@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -45,7 +45,6 @@ type Saved struct {
 }
 type Pages struct {
 	Dir string
-	mu  sync.Mutex
 }
 
 func ConfigDir(home string) string {
@@ -130,12 +129,12 @@ func (p *Pages) Load(provider string) (*Saved, error) {
 	saved.Reading = r
 	return &saved, nil
 }
-func (p *Pages) GrokProfile() string {
+func (p *Pages) GrokProfile() (string, error) {
 	b, e := Read(filepath.Join(p.Dir, "grok-chrome-profile"), 4096)
-	if e != nil {
-		return ""
+	if errors.Is(e, os.ErrNotExist) {
+		return "", nil
 	}
-	return strings.TrimSpace(string(b))
+	return strings.TrimSpace(string(b)), e
 }
 
 type Binding struct {
@@ -180,8 +179,10 @@ func (p *Pages) Binding(name string) (Binding, error) {
 	return b, nil
 }
 func (p *Pages) Save(input Reading) (Reading, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	return p.save(input, nil)
+}
+
+func (p *Pages) save(input Reading, expectedBinding []string) (Reading, error) {
 	r, e := Validate(input, time.Now())
 	if e != nil {
 		return Reading{}, e
@@ -197,11 +198,31 @@ func (p *Pages) Save(input Reading) (Reading, error) {
 		}
 		binding = []string{b.Profile, b.ID, b.Name}
 	} else {
-		profile := p.GrokProfile()
+		profile, e := p.GrokProfile()
+		if e != nil {
+			return Reading{}, errors.New("Grok Chrome profile configuration is unreadable")
+		}
 		if profile == "" {
 			return Reading{}, errors.New("Configure the Grok Chrome profile first")
 		}
 		binding = []string{profile}
+	}
+	if expectedBinding != nil && !slices.Equal(expectedBinding, binding) {
+		return Reading{}, errors.New("Browser profile binding changed during refresh")
+	}
+	// Clipboard import and browser refresh run in separate processes.
+	// Serialize the clock comparison and atomic rename across both.
+	lock, e := os.OpenFile(filepath.Join(p.Dir, ".page-"+r.Provider+".lock"),
+		os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if e != nil {
+		return Reading{}, e
+	}
+	defer lock.Close()
+	if st, err := lock.Stat(); err != nil || !st.Mode().IsRegular() {
+		return Reading{}, ErrInvalid
+	}
+	if e := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+		return Reading{}, errors.New("Website reading is being updated. Try again.")
 	}
 	prior, e := p.Load(r.Provider)
 	if e != nil {
@@ -224,7 +245,8 @@ func (p *Pages) GrokSnapshot() (model.Object, error) {
 	if e != nil || s == nil {
 		return nil, e
 	}
-	if !slices.Equal(s.Binding, []string{p.GrokProfile()}) {
+	profile, err := p.GrokProfile()
+	if err != nil || !slices.Equal(s.Binding, []string{profile}) {
 		return nil, errors.New("Grok page profile mismatch")
 	}
 	r := s.Reading

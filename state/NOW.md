@@ -1,12 +1,12 @@
 # 此刻
 
-更新：2026-12-20 09:49 NZDT（Jade · air-codex-ai-limit-fix）
+更新：2026-12-20 10:50 NZDT（Jade · air-codex-swift-migration）
 
 ## 一句话现状
 
-Air 的 `com.zhuchenxi.ai-limit-api` 正在运行 Go 版 `ai-limitd`。实查返回 12 路额度（9 路可用）和 3 路正常的菜单栏 API credit。Air 已安装的菜单栏 App 仍为内置 Python 的 0.3.88 版。
+`feat/24-swift-menubar-zero-python` 交付 Swift 6.2 / AppKit 原生菜单栏与纯 Go 1.25 后端。跟踪的 Python 文件为 0。菜单栏以本地只读 API 为主，已安装的 App 通过签名辅助进程生成兼容浏览器快照，保留三项 API 余额、按源观测时间、官网读数及白名单 Cookie 导出。
 
-#24 的 Grok、Google Flow 字段与 Go 安装入口已合入 `main`（`04baf39`）。`feat/24-fix-codex-timeout-gemini-bridge` 已修复聚合额度接口的 Codex 超时与 Gemini 菜单栏回退，Go vet 和 12 个包的竞态测试均通过。
+AirM4 构建产物为 `menubar/dist/ai-limit.app` 0.4.0（393）。候选 App 已在 Air 上对接当前 Go 后台，面板显示实时额度与三项 API 余额。已安装的 0.3.88 及双机部署处于现有版本，安装态权限和登录启动属于发版验收。
 
 ## 当前目标
 
@@ -18,11 +18,11 @@ Air 的 `com.zhuchenxi.ai-limit-api` 正在运行 Go 版 `ai-limitd`。实查返
 
 ## 等你拍板
 
-- 确认 Swift 菜单栏源码所在位置，或确认菜单栏独立保留现有安装。
+- 无
 
 ## 卡住
 
-- 本分支及当前远端分支均无 Swift 菜单栏源码。删除现有 Python 源码将导致菜单栏 App 无法在本分支重建。
+- 无
 
 ## 最近决定
 
@@ -39,4 +39,4 @@ Air 的 `com.zhuchenxi.ai-limit-api` 正在运行 Go 版 `ai-limitd`。实查返
 - `go-core/internal/server/server.go`
 - `install-api-agent.sh`
 - `docs/COOKIE_EXPORT.md`
-- `menubar/ai-limit-app.py`
+- `menubar/build_app.sh`

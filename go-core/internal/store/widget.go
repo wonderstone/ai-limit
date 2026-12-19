@@ -52,7 +52,7 @@ func ReadWidget(path string, now time.Time, ttl time.Duration) Widget {
 	}
 	for name, v := range data {
 		r := model.Obj(v)
-		if !Bad(r, "error", "stale_reason", "unavailable_reason", "keychain_locked", "browser_key_unavailable") && Fresh(r["observed_at"], now, ttl, 5*time.Second) {
+		if !Bad(r, "error", "stale_reason", "unavailable_reason", "keychain_locked", "browser_key_unavailable", "bridge_error_class") && Fresh(r["observed_at"], now, ttl, 5*time.Second) {
 			status.FreshProviders = append(status.FreshProviders, name)
 		}
 	}

@@ -50,7 +50,7 @@ func Adapt(name string, fetch func(context.Context, Options) (model.Object, erro
 	})
 }
 
-// Normalize maps a Python live_* result to the read-only API allowlist.
+// Normalize maps a collector result to the read-only API allowlist.
 // Pass observed_at and source alongside the provider data when available.
 func Normalize(name string, d row, o Options, now time.Time) row {
 	p := row{"provider": name, "available": true, "observed_at": or(d["observed_at"], model.ISO(now))}

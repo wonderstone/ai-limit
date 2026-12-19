@@ -8,44 +8,40 @@
 
 ## macOS 菜单栏 App
 
-常驻菜单栏，实时显示剩余额度，无需打开终端。由于直接在菜单栏显示文字数据，占用空间较大，建议配合 Bartender 等工具整理菜单栏。
+Apple 芯片版菜单栏 App 使用 Swift 6.2 与 AppKit。纯 Go 1.25 后端提供
+命令行、额度 API、数据采集和后台通知。构建和运行均为零 Python。
 
-![菜单栏截图](docs/screenshot-menubar.png)
+菜单栏显示选定的 5 小时或每周额度。点开可查看各服务用量、余额、
+重置时间和刷新状态。设置支持中英文、按服务显示和登录时启动，
+也可单独打开额度面板。
 
-![菜单栏上下文](docs/screenshot-menubar-2.png)
-
-![菜单栏上下文](docs/screenshot-menubar-3.png)
-
-<table><tr>
-  <td><img src="docs/screenshot-menubar-dropdown-v031-en.png" width="280" /></td>
-  <td><img src="docs/screenshot-menubar-dropdown-v031.png" width="280" /></td>
-</tr></table>
-
-**一键安装**
+**安装当前发版**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/zhuchenxi113/ai-limit/main/install.sh | bash
 ```
 
-首次启动：右键点击 App → 打开 → 仍要打开（绕过 Gatekeeper，App 尚未公证）
+原生发版同时包含 Go 守护进程和命令行。若通过 DMG 将 App 拖入
+Applications，可在守护进程缺失时使用 App 的**安装 Go 后台…**操作。
 
-**功能**
-
-- 中英文切换
-- 5小时 / 7天 窗口切换
-- Claude、CodeX、Google、GitHub Copilot 和 Grok 额度同时显示，可单独切换
-- 手动刷新
-- 点击展开详细数据（套餐、用量、重置时间）
-
-**从源码构建**
+**在 Apple 芯片 Mac 上使用 Swift 6.2 与 Go 1.25 构建**
 
 ```bash
-cd menubar
-/opt/homebrew/bin/python3.13 setup.py py2app
-bash make-dmg.sh
+./menubar/build_app.sh
+./menubar/make-dmg.sh
 ```
 
-> 必须使用 Homebrew Python，不能用 Anaconda Python（dylib 路径冲突导致 App 无法运行）。
+产物位于 `menubar/dist/ai-limit.app`，支持 macOS 13 及以上。默认
+签名 Team 为 `N86HJH9M97`，可用 `AI_LIMIT_TEAM_ID` 和可选的
+`AI_LIMIT_SIGN_IDENTITY` 指定身份。Team 身份不可用时，构建及 DMG
+脚本支持 `--allow-adhoc` 生成开发包。浏览器采集使用已安装 App 的
+完全磁盘访问权限及与 Team 签名关联的 Chrome Safe Storage 授权。
+
+App 每 60 秒刷新一次只读 Go API。已安装的 App 还会将经过脱敏的
+浏览器观测写入权限受限的 `~/.ai-limit-menubar-cache.json`，包括
+Claude、Gemini、Flow、Grok，以及 Claude、Google 和 OpenAI 的 API
+余额。每个数据源保留自己的观测时间。参见 [API 余额配置](docs/API_CREDITS.md)
+及 [Cookie 白名单导出](docs/COOKIE_EXPORT.md)。
 
 ---
 
@@ -117,7 +113,7 @@ AI_LIMIT_LANG=zh ai-limit   # 强制中文
 | 实时剩余额度 | 浏览器 Cookie → `claude.ai/api/organizations/{orgId}/usage` |
 | API 额度（platform.claude.com/settings/billing） | `platform.claude.com` 浏览器 Cookie → `/api/organizations`（prepaid 的 API 组织）→ `/api/organizations/{orgId}/prepaid/credits` |
 
-额度获取依赖 Chrome/Firefox 的 claude.ai 登录态。Cookie 失效时自动回退，显示失败原因和网页链接。
+额度获取依赖 Chrome 或 Chrome Canary 的 claude.ai 登录态。Cookie 失效时自动回退，显示失败原因和网页链接。
 
 只有登录了 platform.claude.com 且账号下有 API 组织时（比如 Max 订阅每月附送的 API 额度），才会出现 API 额度这一行。它是附加信息：控制台读不到时，聊天额度照常显示。
 
@@ -133,7 +129,7 @@ AI_LIMIT_LANG=zh ai-limit   # 强制中文
 
 浏览器路径（路径 1）复用 chatgpt.com 网页分析端点，与 dashboard 同一通道，覆盖 **Cloud + CLI 合并用量**，只读不触发窗口。这是默认推荐路径。
 
-> **⚠️ 副作用警告（CodeX 协议限制）：** 当路径 1 失败（未登录 chatgpt.com / cookie 过期 / 网络异常），ai-limit 会自动 fallback 到 `codex app-server`。这条路径需要发送 `initialize` 调用，OpenAI 会将其计为一次会话开始——若当前 5 小时窗口已到期，**会触发新的 5 小时冷却窗口计时**。这是 CodeX CLI 数据接口的固有机制，工具层面无法规避。
+原生监控使用浏览器观测及本机 CLI 历史。单独启动 Codex app-server 可能开启新的滚动窗口。
 
 ### Google Gemini / Antigravity
 
@@ -152,7 +148,7 @@ ai-limit 会复用你本机已经存在的登录态。Gemini App 和 Claude、Ch
 |------|------|
 | 当月 AI credits（旧计费为 premium requests） | GitHub token → `api.github.com/copilot_internal/user` → `quota_snapshots.premium_interactions` |
 
-token 的查找顺序与 Copilot CLI 一致：`COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN` 环境变量 → `copilot login` 写入 Keychain 的 `copilot-cli` 条目 → `gh auth token`。这是 Copilot CLI 底部额度栏使用的同一个内部接口，**非公开 REST API**，可能随版本变化。目前 Copilot 只在菜单栏 App 中显示。
+token 的查找顺序与 Copilot CLI 一致：`COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN` 环境变量 → `copilot login` 写入 Keychain 的 `copilot-cli` 条目 → `gh auth token`。这是 Copilot CLI 底部额度栏使用的同一个内部接口，**非公开 REST API**，可能随版本变化。
 
 ### Grok
 
@@ -160,7 +156,7 @@ token 的查找顺序与 Copilot CLI 一致：`COPILOT_GITHUB_TOKEN` / `GH_TOKEN
 |------|------|
 | SuperGrok 每周额度池、重置时间、Extra Usage Credits、各产品占比 | grok.com 浏览器 Cookie（任意 Chrome profile）→ `grok.com/grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig`（gRPC-web，protobuf） |
 
-这就是 grok.com 设置页 Settings → Usage 自己发出的请求。2026 年 6 月起，付费档（SuperGrok、X Premium+）的 Chat、Imagine、Build、Voice、API 共用一个按算力计费的每周额度池，重置时间因账号而异。这是**内部接口**，可能随版本变化。目前 Grok 只在菜单栏 App 中显示。
+这就是 grok.com 设置页 Settings → Usage 自己发出的请求。2026 年 6 月起，付费档（SuperGrok、X Premium+）的 Chat、Imagine、Build、Voice、API 共用一个按算力计费的每周额度池，重置时间因账号而异。这是**内部接口**，可能随版本变化。
 
 ## 说明
 
@@ -182,5 +178,3 @@ token 的查找顺序与 Copilot CLI 一致：`COPILOT_GITHUB_TOKEN` / `GH_TOKEN
 ## License
 
 本项目代码使用 [Apache License 2.0](LICENSE)。
-
-第三方依赖：`browser-cookie3` 使用 LGPL 协议。

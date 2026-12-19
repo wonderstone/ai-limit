@@ -21,8 +21,7 @@ The config directory is `Config.ConfigDir` or `$XDG_CONFIG_HOME/ai-limit`
 (default `~/.config/ai-limit`). The engine reads API key files, supported
 environment variables, `llm.env`, Gemini CLI OAuth files, profile bindings,
 imported pages, and the existing menu bar bridge. Copilot accepts
-`COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`. The registry does
-not open Chrome databases, access Keychain secrets or start an app-server.
+`COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`. The daemon registry reads snapshots and explicit session inputs. The installed AppKit app owns browser permissions and supplies scoped sessions to its bundled Go collector.
 Codex can fall back to a local rate-limit observation.
 
 Browser inputs are rechecked on uncached probes. The engine never writes
@@ -50,11 +49,10 @@ For hosts without a JSON entry, the engine can read existing Netscape files
 listed in `cookie-export.json` under `schedule.jobs`. The configured domain,
 profile, output directory and required authentication cookie rules apply.
 Only unexpired cookies valid for the target host and root path are used.
-The engine never runs the exporter. A browser login alone does not provide
-the Go process with a session.
+The signed App runs the exporter when its schedule is enabled. The daemon reads exported files.
 
 When no session input is configured for a host, the live registry can read
-quota records from the menu bar app's existing local cache. An empty, expired
+quota records from the Swift menu bar app’s compatibility cache. An empty, expired
 or malformed session entry or a matching export job blocks that fallback.
 Copilot uses the cache only when all three token variables are empty.
 Cloudflare honors a pinned account, and Flow checks the configured Google
@@ -73,8 +71,8 @@ failures. These clocks and cache metadata may differ from direct probes.
 
 ## Shadow comparison
 
-With Python running on port 17655, run these commands from `go-core`
-in separate terminals.
+Start a reference ai-limit API on port 17655 and a candidate on port 17665.
+Run these commands from `go-core` in separate terminals.
 
 ```sh
 go run ./cmd/ai-limitd --shadow --host 127.0.0.1 --port 17665
@@ -86,7 +84,7 @@ go run ./cmd/ai-limit-parity --python-url http://127.0.0.1:17655 --go-url http:/
 
 Shadow mode serves live requests on demand. It skips the daemon refresh
 loop, notifications, PID and state files, and Codex disk cache writes.
-The comparator checks 11 pairs of HTTP responses and writes one JSON
+The comparator accepts the reference URL through the existing `--python-url` flag and checks 11 pairs of HTTP responses and writes one JSON
 report. Exit codes are 0 for a match, 1 for mismatch or request failure,
 and 2 for invalid arguments. Defaults are `--timeout 15s` per request and
 `--tolerance 5s` for designated time fields, including RFC 3339

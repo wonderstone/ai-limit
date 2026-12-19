@@ -120,7 +120,7 @@ func TestPages(t *testing.T) {
 func TestReceiver(t *testing.T) {
 	p := pages(t)
 	now := time.Now()
-	rec := receiver{pages: p, wanted: map[string]challenge{"openai": {"secret", "Default", "Org"}}, outcome: map[string]bool{}, started: now, done: make(chan struct{})}
+	rec := receiver{pages: p, wanted: map[string]challenge{"openai": {"secret", "Default", "Org", nil}}, outcome: map[string]bool{}, started: now, done: make(chan struct{})}
 	for _, tc := range []struct {
 		edit string
 		code int

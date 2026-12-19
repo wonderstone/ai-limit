@@ -28,10 +28,12 @@
 
 ## ai-limit 运维与发版速查（Ops Runbook）
 
+- **架构**：Apple 芯片 macOS App 使用 Swift 6.2 / AppKit（`menubar/`），CLI、守护进程、提供方采集器与菜单栏辅助进程使用纯 Go 1.25（`go-core/`）。仓库跟踪的 Python 文件为 0。
+
 - **本地只读 API**：`http://127.0.0.1:17655`（`/health`、`/v1/quota`、`/v1/quota/{codex,claude,copilot,grok,venice,runninghub,cloudflare,google-flow}`）。
 - **本机组件 / LaunchAgent 边界**：
   1. `com.zhuchenxi.ai-limit-api`（`install-api-agent.sh`，`ProcessType=Standard`）：运行 `~/.local/bin/ai-limitd`，提供本地只读 JSON API 和后台额度通知。API 日志在 `~/Library/Logs/ai-limit/api-server.{log,err.log}`。正常维护使用 `launchctl kickstart -k gui/$(id -u)/com.zhuchenxi.ai-limit-api`。
-  2. `/Applications/ai-limit.app`（`com.zhuchenxi.ai-limit`，开机自启菜单栏 App，Apple Team 固定签名 `OU=N86HJH9M97`）：持有 macOS FDA 与 `Chrome Safe Storage` 钥匙串 ACL，每 60s 刷新并写入 `~/.ai-limit-menubar-cache.json`，兼作 Mini 端 Chrome cookie 观测桥（严禁给通用 `.venv/bin/python` 授予 FDA）。
+  2. `/Applications/ai-limit.app`（`com.zhuchenxi.ai-limit`，开机自启菜单栏 App，Apple Team 固定签名 `OU=N86HJH9M97`）：原生 App 持有 macOS 完全磁盘访问权限和 `Chrome Safe Storage` 授权。浏览器会话通过私有管道交给签名 Go 辅助进程，额度每 60s 刷新并写入兼容快照 `~/.ai-limit-menubar-cache.json`。
   3. `~/.local/bin/ai-limit`：`go-core` 构建的交互式命令行工具。
-- **发版与双机同步**：统一在 AirM4（`arm64`）执行 `./scripts/release_dual_mac.sh`（运行测试，构建 Go 命令和 Team 签名的菜单栏 App，推 `origin/main`，双机同步并验 `/health`）。勿在非交互 SSH 的 Mac mini 上执行 `codesign`。
+- **发版与双机同步**：统一在 AirM4（`arm64`）执行 `./scripts/release_dual_mac.sh`（运行 Go 与 Swift 测试，构建 Go 命令和 Team 签名的 Swift App，推 `origin/main`，双机同步并验 `/health` 版本和构建号）。签名在 AirM4 完成。功能分支可用 `menubar/build_app.sh` 构建验收。
 - **登录态丢失（`needs_human`）归属**：`ai-limit` 数据源过期/登录态丢失由 `air-antigravity-ai-limit` 主责排查到底；确需人类登录时直告 Tristan 并写进 `state/IMPROVEMENTS.md`「等主人」（标明主机、浏览器 profile 与 URL），不踢回上报角色。

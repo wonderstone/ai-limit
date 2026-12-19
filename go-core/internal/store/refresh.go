@@ -24,7 +24,10 @@ const (
 	ReceiverAddr    = "127.0.0.1:17656"
 )
 
-type challenge struct{ ticket, profile, account string }
+type challenge struct {
+	ticket, profile, account string
+	binding                  []string
+}
 type receiver struct {
 	pages   *Pages
 	wanted  map[string]challenge
@@ -65,7 +68,7 @@ func (r *receiver) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 		w.WriteHeader(400)
 		return
 	}
-	if _, e = r.pages.Save(row); e != nil {
+	if _, e = r.pages.save(row, c.binding); e != nil {
 		w.WriteHeader(400)
 		return
 	}
@@ -102,7 +105,7 @@ func (p *Pages) Refresh(ctx context.Context, enabled []string) map[string]bool {
 		}
 		var nonce [16]byte
 		rand.Read(nonce[:])
-		r.wanted[name] = challenge{hex.EncodeToString(nonce[:]), profile, s.Reading.Account}
+		r.wanted[name] = challenge{hex.EncodeToString(nonce[:]), profile, s.Reading.Account, s.Binding}
 		r.outcome[name] = false
 	}
 	if len(r.wanted) == 0 || ctx.Err() != nil {
