@@ -195,8 +195,9 @@ func liveRegistry(c Config, client *http.Client, producer *MenuBridge) Registry 
 			if err != nil {
 				return nil, err
 			}
+			localTier := store.ClaudeOrganizationTier(c.Home, providers.ClaudeOrganizationID(s))
 			planCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			plan, _ := u.ClaudePlan(planCtx, s)
+			plan, _ := u.ClaudePlan(planCtx, s, d, localTier)
 			cancel()
 			d["plan"] = model.First(plan, nil)
 			return Normalize("claude", d, o, time.Now()), nil

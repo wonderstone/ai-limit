@@ -167,12 +167,29 @@ func TestClaudeMoney(t *testing.T) {
 	}
 }
 func TestClaudePlanPrecedence(t *testing.T) {
-	c := quotaClient(t, func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"raven_type":"team","capabilities":["claude_max"]}`)
-	})
-	got, e := c.ClaudePlan(t.Context(), Session{Cookie: "sessionKey=key; lastActiveOrg=org"})
-	if got != "Team" || e != nil {
-		t.Fatal(got, e)
+	for _, tt := range []struct {
+		name, response, localTier, want string
+		usage                           Data
+	}{
+		{name: "team organization", response: `{"raven_type":"team","capabilities":["claude_max"]}`, localTier: "ultra", want: "Team"},
+		{name: "Ultra subscription", response: `{"subscription_type":"ultra","capabilities":["claude_max"]}`, want: "Ultra"},
+		{name: "Ultra rate limit tier", response: `{"rate_limit_tier":"default_claude_ultra","subscription_type":"max"}`, want: "Ultra"},
+		{name: "Ultra capability", response: `{"capabilities":["claude_max","claude_ultra"]}`, want: "Ultra"},
+		{name: "Ultra in usage", response: `{"capabilities":["claude_max"]}`, usage: Data{"rate_limit_tier": "default_claude_ultra"}, want: "Ultra"},
+		{name: "matching legacy Ultra tier", response: `{"capabilities":["claude_max"]}`, localTier: "default_claude_max_20x", want: "Ultra"},
+		{name: "web tier overrides local tier", response: `{"rate_limit_tier":"default_claude_max_5x","capabilities":["claude_max"]}`, localTier: "default_claude_max_20x", want: "Max"},
+		{name: "generic Max", response: `{"capabilities":["claude_max"]}`, want: "Max"},
+		{name: "Pro", response: `{"capabilities":["claude_pro","chat"]}`, localTier: "ultra", want: "Pro"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := quotaClient(t, func(w http.ResponseWriter, r *http.Request) {
+				io.WriteString(w, tt.response)
+			})
+			got, e := c.ClaudePlan(t.Context(), Session{Cookie: "sessionKey=key; lastActiveOrg=org"}, tt.usage, tt.localTier)
+			if got != tt.want || e != nil {
+				t.Fatalf("plan = %q, error = %v; want %q", got, e, tt.want)
+			}
+		})
 	}
 }
 

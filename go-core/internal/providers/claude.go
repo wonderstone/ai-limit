@@ -11,8 +11,12 @@ import (
 	"time"
 )
 
+func ClaudeOrganizationID(s Session) string {
+	return cookieValue(s.Cookie, "lastActiveOrg")
+}
+
 func (c *Client) claudeSubscription(ctx context.Context, s Session, suffix, ref string) (Data, error) {
-	id := cookieValue(s.Cookie, "lastActiveOrg")
+	id := ClaudeOrganizationID(s)
 	if id == "" || cookieValue(s.Cookie, "sessionKey") == "" {
 		return nil, fail("auth_unavailable", true)
 	}
@@ -30,23 +34,62 @@ func (c *Client) Claude(ctx context.Context, s Session) (Data, error) {
 	return c.claudeSubscription(ctx, s, "/usage", "/settings/usage")
 }
 
-func (c *Client) ClaudePlan(ctx context.Context, s Session) (string, error) {
+func (c *Client) ClaudePlan(ctx context.Context, s Session, usage Data, localTier string) (string, error) {
 	d, e := c.claudeSubscription(ctx, s, "", "/settings/billing")
+	var genericMax bool
+	for _, src := range []Data{d, usage} {
+		for _, field := range []string{"raven_type", "organization_rate_limit_tier", "rate_limit_tier", "plan_tier", "seat_tier", "subscription_type", "plan_type", "plan"} {
+			tier := claudeTierCode(str(src[field]))
+			if tier == "max" {
+				genericMax = true
+			}
+			if plan := claudeTierPlan(tier); plan != "" {
+				return plan, nil
+			}
+		}
+		if slices.Contains(arr(src["capabilities"]), any("claude_ultra")) {
+			return "Ultra", nil
+		}
+	}
+	if genericMax || slices.Contains(arr(d["capabilities"]), any("claude_max")) {
+		if claudeTierPlan(claudeTierCode(localTier)) == "Ultra" {
+			return "Ultra", nil
+		}
+		return "Max", nil
+	}
 	if e != nil {
 		return "", e
 	}
-	switch d["raven_type"] {
-	case "enterprise":
-		return "Enterprise", nil
-	case "team":
-		return "Team", nil
-	}
-	for _, plan := range [][2]string{{"claude_max", "Max"}, {"claude_pro", "Pro"}, {"raven", "Enterprise"}, {"chat", "Free"}} {
+	for _, plan := range [][2]string{{"claude_pro", "Pro"}, {"raven", "Enterprise"}, {"chat", "Free"}} {
 		if slices.Contains(arr(d["capabilities"]), any(plan[0])) {
 			return plan[1], nil
 		}
 	}
 	return "", nil
+}
+
+func claudeTierCode(raw string) string {
+	tier := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), "default_")
+	return strings.TrimPrefix(tier, "claude_")
+}
+
+func claudeTierPlan(tier string) string {
+	switch tier {
+	case "ultra", "max_20x": // Claude Code's legacy ID for the web Ultra plan.
+		return "Ultra"
+	case "max_5x":
+		return "Max"
+	case "pro":
+		return "Pro"
+	case "free":
+		return "Free"
+	case "team":
+		return "Team"
+	case "enterprise":
+		return "Enterprise"
+	default:
+		return ""
+	}
 }
 
 // ClaudeCredits requires an exact prepaid organization. A subscription

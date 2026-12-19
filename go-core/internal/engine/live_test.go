@@ -108,6 +108,27 @@ func TestLiveMissing(t *testing.T) {
 	}
 }
 
+func TestClaudePlanUsesOnlyMatchingOrganizationTier(t *testing.T) {
+	for org, want := range map[string]string{"matching-org": "Ultra", "another-org": "Max"} {
+		t.Run(org, func(t *testing.T) {
+			c := liveConfig(t)
+			liveFile(t, filepath.Join(c.ConfigDir, "browser-sessions.json"), `{"claude.ai":[{"cookie":"sessionKey=key; lastActiveOrg=`+org+`"}]}`)
+			liveFile(t, filepath.Join(c.Home, ".claude.json"), `{"oauthAccount":{"organizationUuid":"matching-org","organizationRateLimitTier":"default_claude_max_20x"}}`)
+			transport := liveTransport(func(r *http.Request) string {
+				if strings.HasSuffix(r.URL.Path, "/usage") {
+					return `{"five_hour":{"utilization":25}}`
+				}
+				return `{"capabilities":["claude_max"]}`
+			})
+			e := New(c, newLiveRegistry(c, &http.Client{Transport: transport}))
+			defer e.Close()
+			if got := e.Provider(t.Context(), "claude", false)["plan"]; got != want {
+				t.Fatalf("plan = %v; want %s", got, want)
+			}
+		})
+	}
+}
+
 func TestLiveRegistry(t *testing.T) {
 	c := liveConfig(t)
 	t.Setenv("COPILOT_GITHUB_TOKEN", "gho_PRIVATE")

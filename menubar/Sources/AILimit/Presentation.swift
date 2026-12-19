@@ -5,6 +5,7 @@ struct QuotaLine: Equatable {
     let value: String
     var percent: Double?
     var detail: String?
+    var reset: Date?
 }
 
 struct Labels {
@@ -119,7 +120,7 @@ struct ReadingPresentation {
         case .googleFlow:
             rows += [
                 count(labels("Credits", "积分"), reading.number("balance_total"),
-                      detail: renewal(reading.value("reset_at") ?? reading.value("reset_time"))),
+                      reset: reading.value("reset_at") ?? reading.value("reset_time")),
                 count(labels("Subscription credits", "订阅积分"), reading.number("subscription_credits")),
                 count(labels("Top-up credits", "充值积分"), reading.number("top_up_credits")),
                 count(labels("Daily remaining", "每日剩余"), reading.number("daily_remaining")),
@@ -202,8 +203,8 @@ struct ReadingPresentation {
                          detail: labels.date(reading["expires_at"]))
     }
 
-    private func count(_ label: String, _ value: Double?, detail: String? = nil) -> QuotaLine? {
-        value.map { QuotaLine(label: label, value: labels.number($0), detail: detail) }
+    private func count(_ label: String, _ value: Double?, detail: String? = nil, reset: JSONValue? = nil) -> QuotaLine? {
+        value.map { QuotaLine(label: label, value: labels.number($0), detail: renewal(reset) ?? detail, reset: reset?.date) }
     }
 
     private func amount(_ label: String, _ value: Double?, _ currency: String?, date: JSONValue? = nil) -> QuotaLine? {
@@ -224,7 +225,7 @@ struct ReadingPresentation {
                             resetText: String? = nil) -> QuotaLine? {
         guard let remaining, (0...100).contains(remaining) else { return nil }
         return QuotaLine(label: label, value: "\(labels.number(remaining))%",
-                         percent: remaining, detail: renewal(reset) ?? resetText)
+                         percent: remaining, detail: renewal(reset) ?? resetText, reset: reset?.date)
     }
 
     private func renewal(_ reset: JSONValue?) -> String? {

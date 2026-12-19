@@ -1,12 +1,12 @@
 # 此刻
 
-更新：2026-12-20 10:50 NZDT（Jade · air-codex-swift-migration）
+更新：2026-12-20 11:11 NZDT（Jade · air-codex-classic-menu）
 
 ## 一句话现状
 
-`feat/24-swift-menubar-zero-python` 交付 Swift 6.2 / AppKit 原生菜单栏与纯 Go 1.25 后端。跟踪的 Python 文件为 0。菜单栏以本地只读 API 为主，已安装的 App 通过签名辅助进程生成兼容浏览器快照，保留三项 API 余额、按源观测时间、官网读数及白名单 Cookie 导出。
+`ac91001` 合入 Swift 6.2 / AppKit 原生菜单栏与纯 Go 1.25 后端。跟踪的 Python 文件为 0。菜单栏以本地只读 API 为主，已安装的 App 通过签名辅助进程生成兼容浏览器快照，保留三项 API 余额、按源观测时间、官网读数及白名单 Cookie 导出。
 
-AirM4 构建产物为 `menubar/dist/ai-limit.app` 0.4.0（393）。候选 App 已在 Air 上对接当前 Go 后台，面板显示实时额度与三项 API 余额。已安装的 0.3.88 及双机部署处于现有版本，安装态权限和登录启动属于发版验收。
+当前候选为 `feat/24-swift-classic-nsmenu` 的 `menubar/dist/ai-limit.app` 0.4.0（393），已通过 AirM4 构建、Apple Team 签名和严格校验。原生菜单恢复经典状态栏图标与分区额度行，Claude 档位用匹配组织的 CLI 元数据区分 Max 和 Ultra。Go 竞态测试和 Swift 测试通过，安装态切换留待发版。
 
 ## 当前目标
 
