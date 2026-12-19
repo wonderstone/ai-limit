@@ -80,8 +80,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === statusMenu else { return }
-        ClassicMenu(preferences: preferences, quota: quota, status: readingStatus,
-                    apiUnavailable: apiUnavailable, pageFailures: pageFailures,
+        ClassicMenu(preferences: preferences, quota: quota,
                     dashboardVisible: dashboard?.isVisible == true,
                     loginAvailable: LoginItem.available, loginEnabled: LoginItem.enabled)
             .populate(menu) { [weak self] command in self?.perform(command) }
@@ -187,7 +186,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             : status
         dashboard?.title = ["AI Limit", version.map { "v\($0)" }].compactMap { $0 }.joined(separator: " ")
         dashboardSurface.update(content, labels: labels, version: badge, routing: routing.summary(labels),
-                                status: message, actions: [refreshButton, settingsButton], emptyAction: install) { [weak self] in
+                                status: message, actions: [refreshButton, settingsButton], emptyAction: install,
+                                open: { NSWorkspace.shared.open($0) }) { [weak self] in
             self?.dashboardMenu(for: $0)
         }
     }

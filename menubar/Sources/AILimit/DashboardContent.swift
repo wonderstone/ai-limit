@@ -19,6 +19,8 @@ struct DashboardContent {
         var badge: RoutingSummary.Badge? = nil
         let rows: [Row]
         var notice: String? = nil
+        var noticeDetail: String? = nil
+        var signIn: URL? = nil
     }
 
     struct Row {
@@ -43,6 +45,7 @@ struct DashboardContent {
         let title: String
         let value: String
         let severity: Double
+        var signIn: URL? = nil
 
         var critical: Bool { severity <= 5 }
     }
@@ -63,14 +66,17 @@ struct DashboardContent {
                      rows: (Record) -> [Row]) -> Section? {
             let reading: Record?
             let failed: Bool
+            let signInURL: URL?
             switch source {
             case .provider(let provider):
                 guard preferences.includes(provider) else { return nil }
                 reading = quota?.providers[provider.rawValue]
+                signInURL = provider.dashboard
                 failed = provider == .grok && pageFailures.contains(provider.rawValue)
             case .billing(let billing):
                 guard preferences.includes(billing) else { return nil }
                 reading = quota?.apiCredits.providers[billing.rawValue]
+                signInURL = billing.url
                 failed = billing == .openai && pageFailures.contains(billing.rawValue)
             }
             guard let reading else { return nil }
@@ -81,12 +87,18 @@ struct DashboardContent {
                     alerts.append(Alert(title: "\(code) · \(item.title)", value: item.value, severity: severity))
                 }
             }
-            let error = builder.error(reading, pageFailed: failed)
+            let signIn = SignIn.required(reading) ? signInURL : nil
+            let error = signIn == nil ? builder.error(reading, pageFailed: failed)
+                : SignIn.isAccessProblem(reading) ? labels("Access permission needed", "需要访问权限")
+                : labels("Sign-in required", "需要登录")
             if let error {
-                alerts.append(Alert(title: "\(code) · \(error)", value: labels("Error", "异常"), severity: -1))
+                alerts.append(Alert(title: "\(code) · \(error)", value: labels("Error", "异常"),
+                                    severity: -1, signIn: signIn))
             }
             let note = error ?? (builder.stale(reading) ? labels("Last known reading", "上次读数") : nil)
-            return Section(title: title, source: source, badge: badge, rows: items, notice: note)
+            let full = signIn == nil ? nil : reading.text("human_action") ?? reading.text("error")
+            return Section(title: title, source: source, badge: badge, rows: items, notice: note,
+                           noticeDetail: full, signIn: signIn)
         }
 
         func family(_ name: String, _ color: UInt32, badge: RoutingSummary.Badge?,

@@ -22,6 +22,7 @@ enum JSONValue: Decodable, Sendable {
     var array: [JSONValue] { if case .array(let value) = self { value } else { [] } }
     var string: String? { if case .string(let value) = self, !value.isEmpty { value } else { nil } }
     var flag: Bool { if case .bool(let value) = self { value } else { false } }
+    var boolean: Bool? { if case .bool(let value) = self { value } else { nil } }
     var number: Double? {
         let value: Double?
         switch self {
