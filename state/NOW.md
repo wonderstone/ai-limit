@@ -1,10 +1,12 @@
 # 此刻
 
-更新：2026-12-20 09:18 NZDT（Jade · air-codex-ailimit-zero-python）
+更新：2026-12-20 09:49 NZDT（Jade · air-codex-ai-limit-fix）
 
 ## 一句话现状
 
 Air 的 `com.zhuchenxi.ai-limit-api` 正在运行 Go 版 `ai-limitd`。实查返回 12 路额度（9 路可用）和 3 路正常的菜单栏 API credit。Air 已安装的菜单栏 App 仍为内置 Python 的 0.3.88 版。
+
+#24 的 Grok、Google Flow 字段与 Go 安装入口已合入 `main`（`04baf39`）。`feat/24-fix-codex-timeout-gemini-bridge` 已修复聚合额度接口的 Codex 超时与 Gemini 菜单栏回退，Go vet 和 12 个包的竞态测试均通过。
 
 ## 当前目标
 
@@ -12,7 +14,7 @@ Air 的 `com.zhuchenxi.ai-limit-api` 正在运行 Go 版 `ai-limitd`。实查返
 
 ## 进行中
 
-- #24 的 Grok、Google Flow 字段与 Go 安装入口已在 `feat/24-zero-python-cleanup` 修正。Go vet 通过，12 包竞态测试通过，独立端口的 JSON 响应已验证。
+- 无
 
 ## 等你拍板
 

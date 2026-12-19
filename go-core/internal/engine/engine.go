@@ -209,7 +209,7 @@ func (e *Engine) collect(ctx context.Context, name string, o Options, w store.Wi
 		p["observed_at"] = model.ISO(time.Now())
 	}
 	p = e.resolve(name, p, w.Data, time.Now())
-	if name == "codex" && ctx.Err() == nil && (p["available"] == true || p["allow_app_server"] != nil) {
+	if name == "codex" && ctx.Err() == nil && (p["available"] == true || p["allow_app_server"] != nil && !transient(p)) {
 		if p["available"] == true {
 			p["cache"] = cacheMeta("miss", nil, 0, e.cfg.CodexTTL)
 		}
