@@ -1,6 +1,6 @@
 # 此刻
 
-更新：2026-12-20 12:37 NZDT（air-antigravity-gj）
+更新：2026-12-20 15:05 NZDT（controller）
 
 ## 一句话现状
 
@@ -12,7 +12,7 @@
 
 ## 进行中
 
-- 无
+- #25 按量余额卡片恢复 RunningHub 积分到期时间提醒 [menubar/Sources/AILimit/DashboardContent.swift,menubar/Sources/AILimit/DashboardView.swift,menubar/Tests/AILimitTests/DashboardTests.swift,go-core/internal/model/model.go]：版本：0.4.1。预期：实测 /v1/quota/runninghub 真数据：按量余额 RunningHub 下方常显到期时间与即将到期积分（缺 tranche 回退 points_next_expiry，禁占位/normal 隐藏）；黄/红告警条带日期；浮窗仍单屏(<=850pt)居中、Swift+Go 全绿。进展：12-20 15:05 已定位 DashboardContent.balance 吞掉 metered 到期行，派 Codex 在独立工作树实现 0.4.1 并跑全测。下一步：Codex 交回后跨厂复审，合入 main 并双机发版 0.4.1。
 
 ## 等你拍板
 
