@@ -18,3 +18,4 @@
 {"at": "2026-12-20T08:39:15+13:00", "card": "24", "holder": "air-antigravity-ai-limit", "note": "Air 17655 已平滑切流至原生 Go 二进制 ai-limitd（跨厂复审 PASS、232 测全绿、保留 .python.bak 一键回退），进入 48h 观察期", "stage": "observe", "verdict": "pass", "who": "controller"}
 {"at":"2026-12-20T12:37:26+13:00","card":"24","stage":"done","who":"air-antigravity-gj"}
 {"at": "2026-12-20T15:05:07+13:00", "card": "25", "stage": "implement", "who": "controller"}
+{"at": "2026-12-20T15:16:27+13:00", "card": "25", "stage": "done", "who": "controller"}
