@@ -138,7 +138,7 @@ TEAM_ID="${AI_LIMIT_TEAM_ID:-N86HJH9M97}"
 [[ "$TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || die "签名 Team ID 无效"
 REQUIREMENT="identifier \"com.zhuchenxi.ai-limit\" and anchor apple generic and certificate leaf[subject.OU] = \"$TEAM_ID\""
 codesign --verify --deep --strict -R "=$REQUIREMENT" "$SRC"
-lipo -verify_arch "$(uname -m)" "$SRC/Contents/MacOS/ai-limit" || die "此版本不支持当前 Mac 架构"
+lipo "$SRC/Contents/MacOS/ai-limit" -verify_arch "$(uname -m)" || die "此版本不支持当前 Mac 架构"
 
 APP_STAGE=$(mktemp -d "$INSTALL_DIR/.ai-limit-install.XXXXXX")
 ditto "$SRC" "$APP_STAGE/$APP_NAME"

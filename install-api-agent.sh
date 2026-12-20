@@ -32,7 +32,7 @@ install_bundled_commands() (
   for command in ai-limit ai-limitd; do
     [[ ! -d "$BIN_DIR/$command" ]]
     src="$APP/Contents/Helpers/$command"
-    lipo -verify_arch "$(uname -m)" "$src"
+    lipo "$src" -verify_arch "$(uname -m)"
     install -m 0755 "$src" "$BIN_STAGE/$command"
   done
   for command in ai-limit ai-limitd; do
