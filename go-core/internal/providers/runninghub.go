@@ -304,7 +304,8 @@ func loadRunningHubCache(dir string) (runningHubCache, error) {
 }
 
 // RunningHubPointsExpiry opts into the Python-compatible atomic 0600 cache
-// only when CacheDir is supplied. Scope that directory to one account.
+// only when CacheDir is supplied and CacheReadOnly is false. Scope that
+// directory to one account.
 func (c *Client) RunningHubPointsExpiry(ctx context.Context, s Session) (Data, error) {
 	ctx, cancel := c.deadline(ctx)
 	defer cancel()
@@ -317,7 +318,9 @@ func (c *Client) RunningHubPointsExpiry(ctx context.Context, s Session) (Data, e
 		if err == nil {
 			now := c.now().UTC()
 			cache := runningHubCache{Observed: now.Format(time.RFC3339Nano), Batches: runningHubBatches(records)}
-			saveRunningHubCache(s.CacheDir, cache)
+			if !s.CacheReadOnly {
+				saveRunningHubCache(s.CacheDir, cache)
+			}
 			return runningHubSummary(cache.Batches, cache.Observed, "browser live", now), nil
 		}
 	}

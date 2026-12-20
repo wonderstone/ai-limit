@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wonderstone/ai-limit/go-core/internal/model"
+	"github.com/wonderstone/ai-limit/go-core/internal/providers"
 	"github.com/wonderstone/ai-limit/go-core/internal/store"
 )
 
@@ -69,6 +70,7 @@ type Engine struct {
 	good       map[string]entry[row]
 	cache      map[bool]entry[model.Quota]
 	codex      map[bool]entry[row]
+	rejected   map[string]time.Time // last non-retryable auth failure per provider
 	flowStreak int
 	lifetime   context.Context
 	cancel     context.CancelFunc
@@ -98,7 +100,7 @@ func New(c Config, r Registry) *Engine {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r.Providers = maps.Clone(r.Providers)
-	return &Engine{cfg: c, reg: r, pages: &store.Pages{Dir: c.ConfigDir}, flights: map[string]*flight{}, good: map[string]entry[row]{}, cache: map[bool]entry[model.Quota]{}, codex: map[bool]entry[row]{}, lifetime: ctx, cancel: cancel}
+	return &Engine{cfg: c, reg: r, pages: &store.Pages{Dir: c.ConfigDir}, flights: map[string]*flight{}, good: map[string]entry[row]{}, cache: map[bool]entry[model.Quota]{}, codex: map[bool]entry[row]{}, rejected: map[string]time.Time{}, lifetime: ctx, cancel: cancel}
 }
 func (e *Engine) Close() { e.cancel() }
 func (e *Engine) widget() store.Widget {
@@ -144,6 +146,10 @@ func (e *Engine) submit(name string, o Options, w store.Widget) *flight {
 			e.mu.Lock()
 			if e.flights[slot] == f {
 				delete(e.flights, slot)
+				if ctx.Err() == nil && name != "api_credits" && goodReading(name, f.result) {
+					// A newer good reading supersedes an earlier auth rejection.
+					delete(e.rejected, name)
+				}
 				if ctx.Err() == nil && !o.Required && name != "api_credits" {
 					if goodReading(name, f.result) {
 						e.good[name] = entry[row]{time.Now(), f.result}
@@ -192,13 +198,24 @@ func (e *Engine) collect(ctx context.Context, name string, o Options, w store.Wi
 	p, err := collector.Collect(ctx, o)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
+			if snap := e.freshWidget(name, w, time.Now()); snap != nil {
+				return snap
+			}
 			return failure(name, "network timeout")
 		}
 		p := failure(name, "collector failed")
-		if name == "google" && probeFailure(err) {
+		var typed *providers.Error
+		if errors.As(err, &typed) && !probeFailure(err) {
+			// An auth failure keeps its sanitized code so status asks for a
+			// human, and is remembered so no older observation can mask it.
+			p["error_code"] = typed.Code
+			e.reject(name, time.Now())
+			return p
+		}
+		if name == "google" {
 			// Prefer a fresh real observation from the menu bar bridge; the
 			// aggregate path may still fall back to the last good reading.
-			if snap := widgetSnapshot(name, w.Data, "", time.Now()); snap != nil {
+			if snap := e.freshWidget(name, w, time.Now()); snap != nil {
 				return snap
 			}
 			p["error_code"] = probeError
@@ -230,6 +247,35 @@ func (e *Engine) collect(ctx context.Context, name string, o Options, w store.Wi
 		e.saveCodex(p, o.AllowAppServer, now)
 	}
 	return p
+}
+
+// reject records a non-retryable auth failure and drops the last good
+// reading, so neither a stale fallback nor an older widget can resurrect it.
+func (e *Engine) reject(name string, at time.Time) {
+	e.mu.Lock()
+	e.rejected[name] = at
+	delete(e.good, name)
+	e.mu.Unlock()
+}
+
+// freshWidget returns the menu bar bridge's Google observation when it is
+// fresh and strictly newer than the last auth rejection. Other providers
+// return nil: they do not use the bridge as a probe-failure fallback.
+func (e *Engine) freshWidget(name string, w store.Widget, now time.Time) row {
+	if name != "google" {
+		return nil
+	}
+	snap := widgetSnapshot(name, w.Data, "", now)
+	if snap == nil {
+		return nil
+	}
+	e.mu.Lock()
+	at, rejected := e.rejected[name]
+	e.mu.Unlock()
+	if rejected && !model.Time(snap["observed_at"]).After(at) {
+		return nil
+	}
+	return snap
 }
 func localized(en, zh string) string {
 	if model.Lang() == "zh" {
@@ -355,14 +401,21 @@ func (f *flight) wait(ctx context.Context, budget time.Duration) bool {
 	}
 }
 
-func (e *Engine) provider(ctx context.Context, name string, f *flight, direct bool) row {
+func (e *Engine) provider(ctx context.Context, name string, f *flight, direct bool, w store.Widget) row {
 	if !f.wait(ctx, e.cfg.Deadline) {
 		msg := fmt.Sprintf("aggregate probe exceeded %gs deadline", e.cfg.Deadline.Seconds())
+		if !direct {
+			if p := e.stale(name, "aggregate_timeout", msg); p != nil {
+				return p
+			}
+		}
+		// A cold engine has no last good reading; a fresh real Google
+		// observation from the menu bar beats a timeout.
+		if p := e.freshWidget(name, w, time.Now()); p != nil {
+			return p
+		}
 		if direct {
 			return failure(name, "network timeout")
-		}
-		if p := e.stale(name, "aggregate_timeout", msg); p != nil {
-			return p
 		}
 		return failure(name, msg)
 	}
@@ -394,14 +447,15 @@ func (e *Engine) CachedProvider(ctx context.Context, name string) model.Object {
 		return p
 	}
 	p := e.stale(name, "revalidating", "")
-	f := e.submit(name, Options{}, e.widget())
+	w := e.widget()
+	f := e.submit(name, Options{}, w)
 	if p != nil {
 		annotate(name, p, false, now)
 		return p
 	}
 	ctx, cancel := context.WithTimeout(ctx, e.cfg.Deadline)
 	defer cancel()
-	p = e.provider(ctx, name, f, false)
+	p = e.provider(ctx, name, f, false, w)
 	annotate(name, p, false, time.Now())
 	return p
 }
@@ -409,8 +463,9 @@ func (e *Engine) CachedProvider(ctx context.Context, name string) model.Object {
 func (e *Engine) Provider(ctx context.Context, name string, allow bool) model.Object {
 	ctx, cancel := context.WithTimeout(ctx, e.cfg.Deadline)
 	defer cancel()
-	f := e.submit(name, Options{AllowAppServer: allow, Required: true}, e.widget())
-	p := e.provider(ctx, name, f, true)
+	w := e.widget()
+	f := e.submit(name, Options{AllowAppServer: allow, Required: true}, w)
+	p := e.provider(ctx, name, f, true, w)
 	annotate(name, p, false, time.Now())
 	return p
 }
@@ -438,7 +493,7 @@ func (e *Engine) Quota(ctx context.Context, allow, fresh bool) model.Quota {
 	cf := e.submit("api_credits", Options{}, w)
 	providers := model.Records{}
 	for name, f := range probes {
-		if p := e.provider(ctx, name, f, false); p != nil {
+		if p := e.provider(ctx, name, f, false, w); p != nil {
 			providers[name] = p
 		}
 	}

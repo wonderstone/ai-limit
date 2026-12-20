@@ -40,6 +40,9 @@ type Session struct {
 	Snapshot                                                              Data
 	Expiry                                                                time.Time
 	Force                                                                 bool
+	// CacheReadOnly still reads CacheDir but never creates or writes it
+	// (RunningHub points cache), for processes that do not own the cache.
+	CacheReadOnly bool
 }
 
 func (Session) String() string { return "[redacted session]" }

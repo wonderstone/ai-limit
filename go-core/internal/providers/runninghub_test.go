@@ -180,3 +180,68 @@ func TestRunningHubHangingExpiryKeepsWallet(t *testing.T) {
 		t.Fatal(d, err)
 	}
 }
+
+// ai-limitd does not own the points cache: with CacheReadOnly it still falls
+// back to the cache when the site lookup hangs, and a successful site read
+// never creates or rewrites the cache file.
+func TestRunningHubReadOnlyCache(t *testing.T) {
+	path := func(dir string) string { return filepath.Join(dir, runningHubPointsCache) }
+	hang := true
+	c := quotaClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/uc/openapi/accountStatus":
+			io.WriteString(w, `{"code":"0","data":{"remainMoney":"4.3470","currency":"cny","remainPoint":20}}`)
+		case "/uc/bill/v2/pointRecords":
+			if hang {
+				<-r.Context().Done()
+				return
+			}
+			io.WriteString(w, `{"code":0,"data":{"pages":1,"records":[{"remainedUnit":5000,"amountUnit":5000,"sourceTypeDesc":"bonus","gainTime":"2026-11-01 00:00:00","expiredTime":"2026-12-01 00:00:00"}]}}`)
+		default:
+			t.Error("unexpected endpoint")
+		}
+	})
+	status := func(s Session) Data {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+		defer cancel()
+		d, err := c.RunningHubStatus(ctx, s, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+
+	dir := t.TempDir()
+	saveRunningHubCache(dir, runningHubCache{Observed: "2026-11-10T09:00:00Z", Batches: []Data{
+		{"source": "bonus", "remaining": 20.0, "expires_at": "2026-12-09T14:27:00Z"},
+	}})
+	before, err := os.ReadFile(path(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Session{Token: "key", SiteToken: "web", CacheDir: dir, CacheReadOnly: true}
+	if d := status(s); d["points_expiry_source"] != "cached" || d["points_expiring_next"] != 20.0 {
+		t.Fatalf("read-only cache not read on timeout: %v", d)
+	}
+	hang = false
+	if d := status(s); d["points_expiry_source"] != "browser live" || d["points_expiring_next"] != 5.0 {
+		t.Fatalf("live site read: %v", d)
+	}
+	if after, err := os.ReadFile(path(dir)); err != nil || string(after) != string(before) {
+		t.Fatalf("read-only cache rewritten: %v", err)
+	}
+
+	empty := filepath.Join(t.TempDir(), "absent")
+	if d := status(Session{Token: "key", SiteToken: "web", CacheDir: empty, CacheReadOnly: true}); d["points_expiry_source"] != "browser live" {
+		t.Fatal(d)
+	}
+	if _, err := os.Stat(empty); !os.IsNotExist(err) {
+		t.Fatalf("read-only cache directory created: %v", err)
+	}
+	// The default still persists a successful site read.
+	status(Session{Token: "key", SiteToken: "web", CacheDir: empty})
+	if _, err := os.Stat(path(empty)); err != nil {
+		t.Fatalf("writable cache not saved: %v", err)
+	}
+}

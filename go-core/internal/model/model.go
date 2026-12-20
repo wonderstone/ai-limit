@@ -63,6 +63,9 @@ type DaemonState struct {
 	Codex    *float64 `json:"codex_5h,omitempty"`
 	DeepSeek any      `json:"deepseek_balance,omitempty"`
 	Google   *float64 `json:"google_daily,omitempty"`
+	// GoogleMetric names the source of Google ("gemini_models" or "summary"),
+	// so a baseline from one metric never suppresses an alert on the other.
+	GoogleMetric string `json:"google_metric,omitempty"`
 }
 type Tokens struct {
 	Input       int64           `json:"input"`
