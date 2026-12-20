@@ -51,7 +51,7 @@ deploy() (
   set -euo pipefail
   local app="$1" installed=/Applications/ai-limit.app attempt health expected_version expected_build
   codesign --verify --deep --strict "$app"
-  lipo -verify_arch "$(uname -m)" "$app/Contents/MacOS/ai-limit"
+  lipo "$app/Contents/MacOS/ai-limit" -verify_arch "$(uname -m)"
   local app_stage
   app_stage=$(mktemp -d /Applications/.ai-limit-release.XXXXXX)
   trap 'if [[ -n "$app_stage" ]]; then rm -rf "$app_stage"; fi' EXIT
