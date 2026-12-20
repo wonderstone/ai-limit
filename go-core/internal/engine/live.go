@@ -73,15 +73,13 @@ func liveRegistry(c Config, client *http.Client, producer *MenuBridge) Registry 
 				return nil, err
 			}
 			if name == "runninghub" {
-				// Supplying both fields would persist a successful site read.
+				// Only the menu bar producer persists a successful site read;
+				// ai-limitd still reads the cache when the site lookup times out.
+				s.CacheDir = dir
 				host := strings.TrimPrefix(s.BaseURL, "https://")
 				if site := browser.sessions(host); len(site) > 0 && site[0].SiteToken != "" {
 					s.SiteToken = site[0].SiteToken
-					if producer != nil {
-						s.CacheDir = dir
-					}
-				} else {
-					s.CacheDir = dir
+					s.CacheReadOnly = producer == nil
 				}
 			}
 			return Bind(name, fetch, s).Collect(ctx, o)

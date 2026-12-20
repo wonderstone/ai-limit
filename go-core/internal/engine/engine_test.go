@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wonderstone/ai-limit/go-core/internal/model"
+	"github.com/wonderstone/ai-limit/go-core/internal/providers"
 	"github.com/wonderstone/ai-limit/go-core/internal/store"
 )
 
@@ -319,4 +321,176 @@ func TestStaleWhileRevalidate(t *testing.T) {
 	if p := e.CachedProvider(t.Context(), "venice"); p["total_usd"] != 2.0 || p["stale"] != nil || calls.Load() != 2 {
 		t.Fatal("refresh not published")
 	}
+}
+
+// A brief non-auth Google failure (agy /usage hiccup, sidecar outage,
+// degraded payload, timeout) must serve the last good reading marked stale
+// instead of flipping to available=false/unknown_error, and must never ask
+// for a human. An auth failure still clears the last good reading.
+func TestGoogleTransientFallback(t *testing.T) {
+	live := func() row {
+		return row{"available": true, "observed_at": model.ISO(time.Now()), "summary": row{"quota_state": "live", "remaining_percent": 75}}
+	}
+	type googleStep struct {
+		name  string
+		fetch func() (row, error)
+		stale bool
+	}
+	steps := []googleStep{
+		{"live", func() (row, error) { return live(), nil }, false},
+		{"agy /usage unknown error", func() (row, error) { return nil, errors.New("agy /usage: exit status 1") }, true},
+		{"sidecar and cli unavailable", func() (row, error) {
+			return nil, &providers.Error{Code: "antigravity app: antigravity_endpoint_unavailable; agy /usage: agy_partial_screen"}
+		}, true},
+		{"degraded payload", func() (row, error) {
+			return row{"available": true, "summary": row{"quota_state": "unavailable", "remaining_percent": nil}}, nil
+		}, true},
+		{"timeout", func() (row, error) { return failure("google", "network timeout"), nil }, true},
+		{"recovered", func() (row, error) { return live(), nil }, false},
+	}
+	var step atomic.Int32
+	e := testEngine(t, config(t), "google", func(context.Context, Options) (row, error) {
+		return steps[step.Load()].fetch()
+	})
+	for i, s := range steps {
+		step.Store(int32(i))
+		p := e.Quota(t.Context(), false, true).Providers["google"]
+		if p["available"] != true || (p["stale"] == true) != s.stale || p["needs_human"] != false || p["error_class"] != nil ||
+			obj(p["summary"])["remaining_percent"] != 75.0 {
+			t.Fatalf("%s: %v", s.name, p)
+		}
+		if s.stale && p["stale_reason"] != "probe_error" {
+			t.Fatalf("%s: stale_reason %v", s.name, p["stale_reason"])
+		}
+	}
+
+	// Auth failures are not transient: no stale masking, and the last good
+	// reading is dropped so a later probe error cannot resurrect it.
+	steps = append(steps,
+		googleStep{"auth", func() (row, error) {
+			return nil, &providers.Error{Code: "google_auth_expired", Status: 401, Auth: true}
+		}, false},
+		googleStep{"probe after auth", func() (row, error) { return nil, errors.New("agy /usage: exit status 1") }, false},
+	)
+	for i := len(steps) - 2; i < len(steps); i++ {
+		step.Store(int32(i))
+		p := e.Quota(t.Context(), false, true).Providers["google"]
+		if p["available"] != false || p["stale"] == true {
+			t.Fatalf("%s: %v", steps[i].name, p)
+		}
+		if steps[i].name == "probe after auth" && (p["error_class"] != "unknown_error" || p["needs_human"] != false || p["error_code"] != probeError) {
+			t.Fatalf("%s: %v", steps[i].name, p)
+		}
+	}
+}
+
+// With a fresh menu bar snapshot, a Google probe error uses that real
+// observation instead of failing.
+func TestGoogleProbeErrorUsesWidget(t *testing.T) {
+	c := config(t)
+	c.WidgetPath = filepath.Join(c.Home, "widget.json")
+	now := time.Now()
+	g := row{"observed_at": model.ISO(now), "quota_state": "live", "quota_groups": []any{row{"display_name": "Gemini Models"}},
+		"buckets": []any{row{"group_display_name": "Gemini Models", "remaining_percent": 60}}, "summary": row{"remaining_percent": 60, "quota_state": "live"}}
+	if err := store.WriteJSON(c.WidgetPath, row{"cached_at": float64(now.Unix()), "google": g}); err != nil {
+		t.Fatal(err)
+	}
+	e := testEngine(t, c, "google", func(context.Context, Options) (row, error) { return nil, errors.New("agy /usage: exit status 1") })
+	p := e.Quota(t.Context(), false, true).Providers["google"]
+	if p["available"] != true || p["needs_human"] != false || obj(p["summary"])["remaining_percent"] != 60.0 || obj(p["cache"])["status"] != "widget-hit" {
+		t.Fatal(p)
+	}
+}
+
+func writeGoogleWidget(t *testing.T, path string, observed time.Time) {
+	t.Helper()
+	g := row{"observed_at": model.ISO(observed), "quota_state": "live", "quota_groups": []any{row{"display_name": "Gemini Models"}},
+		"buckets": []any{row{"group_display_name": "Gemini Models", "remaining_percent": 60}}, "summary": row{"remaining_percent": 60, "quota_state": "live"}}
+	if err := store.WriteJSON(path, row{"cached_at": float64(time.Now().Unix()), "google": g}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A Google auth failure keeps its sanitized code (so it asks for a human)
+// and a widget observation from before the rejection can never resurrect the
+// signed-out account on a later probe error or timeout. A widget observed
+// after the rejection is used again.
+func TestGoogleAuthRejectionBlocksOlderWidget(t *testing.T) {
+	c := config(t)
+	c.WidgetPath = filepath.Join(c.Home, "widget.json")
+	writeGoogleWidget(t, c.WidgetPath, time.Now().Add(-10*time.Second))
+	var fetch atomic.Value
+	fetch.Store(func(context.Context) (row, error) {
+		return nil, &providers.Error{Code: "google_auth_expired", Status: 401, Auth: true}
+	})
+	e := testEngine(t, c, "google", func(ctx context.Context, _ Options) (row, error) {
+		return fetch.Load().(func(context.Context) (row, error))(ctx)
+	})
+	p := e.Quota(t.Context(), false, true).Providers["google"]
+	if p["available"] != false || p["error_code"] != "google_auth_expired" || p["error_class"] != "auth_expired" || p["needs_human"] != true {
+		t.Fatalf("auth failure hidden: %v", p)
+	}
+	fetch.Store(func(context.Context) (row, error) { return nil, errors.New("agy /usage: exit status 1") })
+	if p = e.Quota(t.Context(), false, true).Providers["google"]; p["available"] != false || p["error_code"] != probeError {
+		t.Fatalf("older widget resurrected after auth rejection (probe error): %v", p)
+	}
+	fetch.Store(func(context.Context) (row, error) { return nil, context.DeadlineExceeded })
+	if p = e.Quota(t.Context(), false, true).Providers["google"]; p["available"] != false || p["error"] != "network timeout" {
+		t.Fatalf("older widget resurrected after auth rejection (deadline): %v", p)
+	}
+	time.Sleep(5 * time.Millisecond)
+	writeGoogleWidget(t, c.WidgetPath, time.Now())
+	fetch.Store(func(context.Context) (row, error) { return nil, errors.New("agy /usage: exit status 1") })
+	if p = e.Quota(t.Context(), false, true).Providers["google"]; p["available"] != true || obj(p["cache"])["status"] != "widget-hit" {
+		t.Fatalf("newer widget rejected: %v", p)
+	}
+}
+
+// On a cold engine (no last good reading), a Google timeout uses a fresh
+// widget observation on both deadline paths: the collector's own
+// context.DeadlineExceeded and the aggregate wait expiring in provider().
+func TestGoogleDeadlineUsesWidgetColdStart(t *testing.T) {
+	widgetHit := func(t *testing.T, label string, p row) {
+		t.Helper()
+		if p["available"] != true || p["needs_human"] != false || obj(p["cache"])["status"] != "widget-hit" || obj(p["summary"])["remaining_percent"] != 60.0 {
+			t.Fatalf("%s: %v", label, p)
+		}
+	}
+	t.Run("collector deadline", func(t *testing.T) {
+		c := config(t)
+		c.WidgetPath = filepath.Join(c.Home, "widget.json")
+		writeGoogleWidget(t, c.WidgetPath, time.Now())
+		e := testEngine(t, c, "google", func(context.Context, Options) (row, error) {
+			return nil, fmt.Errorf("agy /usage: %w", context.DeadlineExceeded)
+		})
+		widgetHit(t, "aggregate", e.Quota(t.Context(), false, true).Providers["google"])
+		widgetHit(t, "direct", e.Provider(t.Context(), "google", false))
+	})
+	t.Run("aggregate wait", func(t *testing.T) {
+		c := config(t)
+		c.WidgetPath = filepath.Join(c.Home, "widget.json")
+		c.Deadline = 50 * time.Millisecond
+		c.ProviderTimeout = 300 * time.Millisecond
+		writeGoogleWidget(t, c.WidgetPath, time.Now())
+		var hung atomic.Int32
+		e := testEngine(t, c, "google", func(ctx context.Context, _ Options) (row, error) {
+			hung.Add(1)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		widgetHit(t, "aggregate", e.Quota(t.Context(), false, true).Providers["google"])
+		widgetHit(t, "cached", e.CachedProvider(t.Context(), "google"))
+		widgetHit(t, "direct", e.Provider(t.Context(), "google", false))
+		if hung.Load() == 0 {
+			t.Fatal("collector not called")
+		}
+		// The same timeout after an auth rejection newer than the widget fails.
+		e.reject("google", time.Now())
+		if p := e.Quota(t.Context(), false, true).Providers["google"]; p["available"] != false {
+			t.Fatalf("older widget resurrected on aggregate timeout: %v", p)
+		}
+		if p := e.Provider(t.Context(), "google", false); p["available"] != false || p["error"] != "network timeout" {
+			t.Fatalf("older widget resurrected on direct timeout: %v", p)
+		}
+	})
 }

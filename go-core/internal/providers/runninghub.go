@@ -104,7 +104,7 @@ func (c *Client) RunningHubStatus(ctx context.Context, s Session, withExpiry boo
 	}
 	result["base_url"] = base
 	if withExpiry {
-		expiry, err := c.RunningHubPointsExpiry(ctx, s)
+		expiry, err := c.runningHubOptionalExpiry(ctx, s)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -117,6 +117,38 @@ func (c *Client) RunningHubStatus(ctx context.Context, s Session, withExpiry boo
 		}
 	}
 	return result, nil
+}
+
+const (
+	runningHubExpiryBudget   = 2 * time.Second
+	runningHubExpiryHeadroom = 500 * time.Millisecond
+)
+
+// runningHubOptionalExpiry bounds the optional site lookup so a slow or
+// hanging pointRecords call can never discard an already-read wallet. When
+// the bounded lookup fails while the parent is still alive, it falls back to
+// the on-disk batch cache.
+func (c *Client) runningHubOptionalExpiry(ctx context.Context, s Session) (Data, error) {
+	budget := runningHubExpiryBudget
+	if d, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(d)-runningHubExpiryHeadroom)
+	}
+	if budget > 0 {
+		child, cancel := context.WithTimeout(ctx, budget)
+		expiry, err := c.RunningHubPointsExpiry(child, s)
+		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err == nil && expiry != nil {
+			return expiry, nil
+		}
+	}
+	cache, err := loadRunningHubCache(s.CacheDir)
+	if err != nil || cache.Batches == nil {
+		return nil, err
+	}
+	return runningHubSummary(cache.Batches, cache.Observed, "cached", c.now()), nil
 }
 
 // RunningHubBatchesMatch also validates batches supplied by the widget bridge.
@@ -272,7 +304,8 @@ func loadRunningHubCache(dir string) (runningHubCache, error) {
 }
 
 // RunningHubPointsExpiry opts into the Python-compatible atomic 0600 cache
-// only when CacheDir is supplied. Scope that directory to one account.
+// only when CacheDir is supplied and CacheReadOnly is false. Scope that
+// directory to one account.
 func (c *Client) RunningHubPointsExpiry(ctx context.Context, s Session) (Data, error) {
 	ctx, cancel := c.deadline(ctx)
 	defer cancel()
@@ -285,7 +318,9 @@ func (c *Client) RunningHubPointsExpiry(ctx context.Context, s Session) (Data, e
 		if err == nil {
 			now := c.now().UTC()
 			cache := runningHubCache{Observed: now.Format(time.RFC3339Nano), Batches: runningHubBatches(records)}
-			saveRunningHubCache(s.CacheDir, cache)
+			if !s.CacheReadOnly {
+				saveRunningHubCache(s.CacheDir, cache)
+			}
 			return runningHubSummary(cache.Batches, cache.Observed, "browser live", now), nil
 		}
 	}

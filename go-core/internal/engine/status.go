@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/wonderstone/ai-limit/go-core/internal/model"
+	"github.com/wonderstone/ai-limit/go-core/internal/providers"
 )
 
 func providerAction(name string) string {
@@ -179,4 +181,37 @@ func annotate(name string, p row, credit bool, now time.Time) {
 	} else {
 		p["human_action"] = providerAction(name)
 	}
+}
+
+// probeError marks a non-auth Google probe failure, for example a brief
+// agy /usage or Antigravity sidecar outage. Raw error text stays private.
+const probeError = "probe_error"
+
+func probeFailure(err error) bool {
+	var e *providers.Error
+	if errors.As(err, &e) {
+		return !e.Auth && !contains(strings.ToLower(e.Code), "auth|credential|session|access_missing|refresh|cookie|keychain|permission|sign_in|trust")
+	}
+	return true
+}
+
+// retryable marks failures that must neither erase nor hide a recent good
+// reading. Beyond network-level transients, Google also retries probe errors
+// and a degraded payload whose live quota sources were all unavailable.
+// Auth, sign-in and permission failures never qualify.
+func retryable(name string, p row) bool {
+	if transient(p) {
+		return true
+	}
+	if name != "google" || p == nil {
+		return false
+	}
+	switch classify(p) {
+	case "auth_expired", "not_logged_in", "permission_denied":
+		return false
+	}
+	if p["available"] == false {
+		return p["error_code"] == probeError
+	}
+	return p["available"] == true && obj(p["summary"])["quota_state"] == "unavailable"
 }

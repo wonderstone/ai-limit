@@ -135,13 +135,16 @@ func (r Runner) Run(ctx context.Context) error {
 	}
 	return nil
 }
-func primaryBalance(items any) any {
+
+// primaryBalance prefers a positive CNY, then USD, then other balance. ok is false
+// when no parseable amount was reported, so a missing list is never read as
+// an explicit zero.
+func primaryBalance(items any) (best any, ok bool) {
 	rank := 100
-	var best any = "0"
 	for _, v := range model.List(items) {
 		m := model.Obj(v)
-		n, ok := model.Amount(m["total_balance"])
-		if !ok {
+		n, valid := model.Amount(m["total_balance"])
+		if !valid {
 			continue
 		}
 		score := 9
@@ -159,7 +162,7 @@ func primaryBalance(items any) any {
 			rank = score
 		}
 	}
-	return best
+	return best, rank < 100
 }
 func (r Runner) Check(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -182,45 +185,62 @@ func (r Runner) Check(ctx context.Context) error {
 	var parts []string
 	for _, name := range []string{"claude", "codex", "deepseek", "google"} {
 		p := q.Providers[name]
+		// A skipped tick keeps the last known value, so a one-tick flicker
+		// cannot reset the threshold baseline and re-fire alerts on recovery.
+		keep := func() { carry(&state, prev, name) }
 		if p == nil || p["stale"] == true || p["cache_stale"] == true || model.Truth(p["error"]) {
+			keep()
 			continue
 		}
 		if name == "deepseek" {
-			state.DeepSeek = primaryBalance(p["balances"])
-			balance, ok := model.Amount(state.DeepSeek)
+			// DeepSeek reports is_available=false exactly when the balance is
+			// exhausted, so availability cannot gate this check. Only an
+			// explicitly reported amount may replace the baseline; a missing
+			// or unparseable balance list keeps the previous reading.
+			best, reported := primaryBalance(p["balances"])
+			if !reported {
+				keep()
+				continue
+			}
+			state.DeepSeek = best
+			balance, _ := model.Amount(best)
 			old, has := model.Amount(prev.DeepSeek)
-			if ok && balance <= 0 && (!has || old > 0) {
+			if balance <= 0 && (!has || old > 0) {
 				alert("DeepSeek 余额不足", "余额已用尽，请充值")
 				r.log("CRITICAL: DeepSeek balance = 0")
 			}
-			if ok {
-				parts = append(parts, fmt.Sprintf("DS=%g", balance))
-			}
+			parts = append(parts, fmt.Sprintf("DS=%g", balance))
 			continue
 		}
 		if p["available"] != true {
+			keep()
 			continue
 		}
 		label, window, unit := "Claude", "5h", "5 小时内"
 		field, old := &state.Claude, prev.Claude
 		value := p["5h_left"]
+		metric := ""
 		switch name {
 		case "codex":
 			if p["source"] != "web" {
+				keep()
 				continue
 			}
 			label = "CodeX"
 			field, old = &state.Codex, prev.Codex
 		case "google":
 			label, window, unit = "Google", "daily", "日额度"
-			field, old = &state.Google, prev.Google
-			value = model.Obj(p["summary"])["remaining_percent"]
+			value, metric = googleRemaining(p)
+			field, old = &state.Google, googleBaseline(prev, metric)
 		}
 		n, ok := model.Number(value)
 		if !ok {
+			keep()
 			continue
 		}
-		if name != "google" {
+		if name == "google" {
+			state.GoogleMetric = metric
+		} else {
 			n = math.RoundToEven(n)
 		}
 		*field = &n
@@ -238,4 +258,78 @@ func (r Runner) Check(ctx context.Context) error {
 	}
 	r.log(strings.Join(parts, " | "))
 	return store.WriteJSON(path, state)
+}
+
+// carry copies the previous reading of a skipped provider into state.
+func carry(state *model.DaemonState, prev model.DaemonState, name string) {
+	switch name {
+	case "claude":
+		state.Claude = prev.Claude
+	case "codex":
+		state.Codex = prev.Codex
+	case "deepseek":
+		state.DeepSeek = prev.DeepSeek
+	case "google":
+		state.Google = prev.Google
+		state.GoogleMetric = prev.GoogleMetric
+	}
+}
+
+const (
+	googleGeminiMetric  = "gemini_models"
+	googleSummaryMetric = "summary"
+)
+
+// googleBaseline returns the previous Google reading only when it measured the
+// same metric. A legacy state without a metric is treated as a summary
+// reading, so it may still seed a summary reading but never a Gemini Models reading:
+// a 0 from the exhausted Claude and GPT group must not hide a Gemini alert.
+func googleBaseline(prev model.DaemonState, metric string) *float64 {
+	if prev.GoogleMetric == metric || prev.GoogleMetric == "" && metric == googleSummaryMetric {
+		return prev.Google
+	}
+	return nil
+}
+
+const geminiGroup = "Gemini Models"
+
+// googleRemaining prefers the Antigravity "Gemini Models" group, so an
+// exhausted "Claude and GPT models" group waiting for reset does not raise a
+// Google alert while Gemini still has quota. It takes the lowest enabled
+// remaining_percent in that group and falls back to the overall summary only
+// when the payload has no Gemini Models group or buckets at all. metric names
+// which of the two sources produced the value.
+func googleRemaining(p model.Object) (value any, metric string) {
+	var buckets []any
+	found := false
+	for _, v := range model.List(p["groups"]) {
+		g := model.Obj(v)
+		if strings.TrimSpace(model.Text(g["display_name"])) == geminiGroup {
+			found = true
+			buckets = append(buckets, model.List(g["buckets"])...)
+		}
+	}
+	if !found {
+		for _, v := range model.List(p["buckets"]) {
+			if b := model.Obj(v); strings.TrimSpace(model.Text(b["group_display_name"])) == geminiGroup {
+				found = true
+				buckets = append(buckets, b)
+			}
+		}
+	}
+	if !found {
+		return model.Obj(p["summary"])["remaining_percent"], googleSummaryMetric
+	}
+	var lowest any
+	low := math.Inf(1)
+	for _, v := range buckets {
+		b := model.Obj(v)
+		if b["disabled"] == true {
+			continue
+		}
+		if n, ok := model.Number(b["remaining_percent"]); ok && n < low {
+			low, lowest = n, n
+		}
+	}
+	return lowest, googleGeminiMetric
 }
