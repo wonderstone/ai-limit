@@ -28,6 +28,9 @@ cd "$REPO_ROOT"
   exit 1
 }
 
+echo "==> Running rule-chain gate (ai-limit-gate)"
+(cd go-core && go run ./cmd/ai-limit-gate --repo "$REPO_ROOT")
+
 echo "==> Testing Go and Swift"
 (cd go-core && go vet ./... && go test -race -count=1 ./...)
 swift test --package-path menubar --arch arm64
