@@ -139,7 +139,7 @@ private func withFixture(_ test: (Quota, Preferences, RoutingSummary) throws -> 
         let scroll = try #require(surface.view as? NSScrollView)
         scroll.frame = NSRect(origin: .zero, size: DashboardSurface.defaultSize)
         surface.update(DashboardContent(quota: quota, preferences: preferences, routing: routing),
-                       labels: preferences.labels, version: "v0.4.0 (393)", routing: routing.summary(preferences.labels),
+                       labels: preferences.labels, version: "v0.4.1 (394)", routing: routing.summary(preferences.labels),
                        status: "上次刷新 11:22:00", actions: [], emptyAction: nil, open: { _ in }) { _ in nil }
         scroll.layoutSubtreeIfNeeded()
         let document = try #require(scroll.documentView)
@@ -285,6 +285,106 @@ private func withFixture(_ test: (Quota, Preferences, RoutingSummary) throws -> 
     }
 }
 
+private let runningHubExpiry = JSONValue.string("2027-01-09T14:28:00Z")
+
+private func runningHubReading(_ urgency: String) -> Record {
+    [
+        "available": .bool(true), "currency": .string("USD"),
+        "remain_points": .number(12672.34), "remain_money": .number(4.347),
+        "next_expiring_tranche": .object([
+            "expires_at": runningHubExpiry, "granted": .number(19300), "hours_to_expire": .number(492.47),
+            "overlap_count": .number(3), "remaining": .number(11476.94), "urgency": .string(urgency),
+        ]),
+        "points_expiring_next": .number(11476.94), "points_next_expiry": runningHubExpiry,
+    ]
+}
+
+@Test func runningHubExpiryHandlesPartialReadingsWithoutInventingDatesOrAmounts() throws {
+    try withFixture { _, preferences, routing in
+        func reminder(_ reading: Record) throws -> DashboardContent.Row {
+            let quota = Quota(providers: ["runninghub": reading], apiCredits: .init(providers: [:]), generatedAt: nil)
+            let content = DashboardContent(quota: quota, preferences: preferences, routing: routing)
+            let rows = try #require(content.columns[0].first?.sections.first?.rows)
+            #expect(rows.count == 2)
+            return try #require(rows.dropFirst().first)
+        }
+        let date = try #require(preferences.labels.date(runningHubExpiry))
+        let dated = try reminder(["next_expiring_tranche": .object(["expires_at": runningHubExpiry])])
+        #expect(dated.detail == date)
+        #expect(dated.value.isEmpty)
+        let amount = try reminder(["next_expiring_tranche": .object(["remaining": .number(300)])])
+        #expect(amount.detail == nil)
+        #expect(amount.value == "300 积分")
+        let fallback = try reminder([
+            "next_expiring_tranche": .object(["remaining": .number(0)]),
+            "points_next_expiry": runningHubExpiry, "points_expiring_next": .number(800),
+        ])
+        #expect(fallback.title == "积分到期")
+        #expect(fallback.detail == date)
+        #expect(fallback.value == "800 积分")
+    }
+}
+
+@MainActor
+@Test(arguments: ["zh", "en"], ["normal", "yellow", "red", "dateOnly"])
+func runningHubExpiryIsVisibleInBalancesAndUrgentAlerts(language: String, scenario: String) throws {
+    _ = NSApplication.shared
+    try withFixture { quota, preferences, routing in
+        var preferences = preferences
+        preferences.language = language
+        let labels = preferences.labels
+        let date = try #require(labels.date(runningHubExpiry))
+        let dateOnly = scenario == "dateOnly"
+        var providers = quota.providers
+        providers["runninghub"] = dateOnly ? ["points_next_expiry": runningHubExpiry] : runningHubReading(scenario)
+        let full = Quota(providers: providers, apiCredits: quota.apiCredits, generatedAt: nil)
+        let content = DashboardContent(quota: full, preferences: preferences, routing: routing)
+        let surface = DashboardSurface()
+        let scroll = try #require(surface.view as? NSScrollView)
+        scroll.frame = NSRect(origin: .zero, size: DashboardSurface.defaultSize)
+        surface.update(content, labels: labels, version: "", routing: nil, status: "",
+                       actions: [], emptyAction: nil, open: { _ in }) { _ in NSMenu() }
+        scroll.layoutSubtreeIfNeeded()
+        let document = try #require(scroll.documentView)
+        let card = try #require(document.subviews.first { $0.identifier?.rawValue == labels("Pay-as-you-go", "按量余额") })
+        let main = try #require(card.subviews.first { $0.identifier?.rawValue == "RunningHub" })
+        let reminder = try #require(card.subviews.first { $0.identifier?.rawValue == "balanceDetail" })
+        #expect(reminder.frame.minY == main.frame.maxY)
+        #expect(card.bounds.contains(reminder.frame))
+        #expect(!reminder.isHiddenOrHasHiddenAncestor)
+        let fields = reminder.subviews.compactMap { $0 as? NSTextField }
+        let title = dateOnly ? labels("Points expire", "积分到期") : labels("Expiring next", "即将到期")
+        let caption = "\(title) · \(date)"
+        let points = labels("11,477 pts", "11,477 积分")
+        #expect(fields.map(\.stringValue) == (dateOnly ? [caption] : [caption, points]))
+        #expect(fields.allSatisfy { $0.frame.width >= $0.fittingSize.width && $0.toolTip?.contains(date) == true })
+        let urgent = scenario == "yellow" || scenario == "red"
+        let tint: UInt32 = scenario == "red" ? 0xf87171 : 0xfbbf24
+        #expect(fields.first?.textColor == dashboardColor(urgent ? tint : 0xa1a1aa))
+        if !dateOnly {
+            #expect(fields.last?.textColor == dashboardColor(urgent ? tint : 0xa5b4fc))
+            let balance = main.subviews.compactMap { ($0 as? NSTextField)?.stringValue }
+            #expect(balance == ["RunningHub", labels("12,672 pts · $4.35", "12,672 积分 · $4.35")])
+        }
+        let alerts = try #require(document.subviews.first { $0.identifier?.rawValue == labels("Needs attention", "需要注意") })
+        let pills = alerts.subviews.filter { $0.identifier?.rawValue == "alert" }
+        let titles = pills.compactMap { pill in pill.subviews.compactMap { ($0 as? NSTextField)?.stringValue }.first }
+        #expect(titles == content.alerts.map(\.title))
+        #expect(titles.filter { $0.hasPrefix("RH ·") }.count == (urgent ? 1 : 0))
+        if urgent {
+            let index = try #require(titles.firstIndex(of: "RH · \(caption)"))
+            let pill = pills[index]
+            let text = pill.subviews.compactMap { $0 as? NSTextField }
+            #expect(text.map(\.stringValue) == ["RH · \(caption)", points])
+            for field in text {
+                #expect(field.frame.width >= field.fittingSize.width, "\(field.stringValue)")
+                #expect(abs(field.frame.midY - pill.bounds.midY) <= 1)
+            }
+            #expect(pill.layer?.backgroundColor == dashboardColor(scenario == "red" ? 0x3f1d25 : 0x3a2c16).cgColor)
+        }
+    }
+}
+
 @MainActor
 @Test func fullDashboardFitsWithoutScrollingAndCentersEveryLine() throws {
     _ = NSApplication.shared
@@ -296,9 +396,7 @@ private func withFixture(_ test: (Quota, Preferences, RoutingSummary) throws -> 
             "remaining_percent": .number(4), "window": .string("weekly"), "prepaid_balance_usd": .number(5),
         ])
         providers["venice"] = ["available": .bool(false), "needs_human": .bool(true)]
-        providers["runninghub"]?["next_expiring_tranche"] = .object([
-            "remaining": .number(11476), "urgency": .string("yellow"),
-        ])
+        providers["runninghub"] = runningHubReading("yellow")
         let full = Quota(providers: providers, apiCredits: quota.apiCredits, generatedAt: nil)
         let content = DashboardContent(quota: full, preferences: preferences, routing: routing)
         #expect(content.alerts.count == 5)
@@ -307,11 +405,12 @@ private func withFixture(_ test: (Quota, Preferences, RoutingSummary) throws -> 
         let scroll = try #require(surface.view as? NSScrollView)
         scroll.frame = NSRect(origin: .zero, size: DashboardSurface.defaultSize)
         var opened: [DashboardContent.Source] = []
-        surface.update(content, labels: preferences.labels, version: "v0.4.0 (393)", routing: routing.summary(preferences.labels),
+        surface.update(content, labels: preferences.labels, version: "v0.4.1 (394)", routing: routing.summary(preferences.labels),
                        status: "上次刷新 11:22:00", actions: [], emptyAction: nil, open: { _ in },
                        detail: { opened.append($0) }) { _ in NSMenu() }
         scroll.layoutSubtreeIfNeeded()
         let document = try #require(scroll.documentView)
+        print("Full dashboard document height: \(document.frame.height) pt")
         #expect(document.frame.height <= DashboardSurface.defaultSize.height)
 
         @MainActor func all(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(all) }
@@ -332,9 +431,22 @@ private func withFixture(_ test: (Quota, Preferences, RoutingSummary) throws -> 
         }
 
         let card = try #require(document.subviews.first { $0.identifier?.rawValue == "按量余额" })
-        let rows = card.subviews.filter { $0.identifier != nil }
+        let rows = card.subviews.filter { $0.identifier != nil && $0.identifier?.rawValue != "balanceDetail" }
         #expect(rows.map { $0.identifier!.rawValue } == ["DeepSeek", "Cloudflare", "Venice", "RunningHub"])
         #expect(rows.allSatisfy { $0.menu != nil && $0.frame.height == 22 })
+        let details = card.subviews.filter { $0.identifier?.rawValue == "balanceDetail" }
+        #expect(details.count == 1)
+        let detail = try #require(details.first)
+        #expect(detail.frame.height == 16)
+        #expect(detail.frame.minY == rows.last?.frame.maxY)
+        #expect(detail.menu === rows.last?.menu)
+        #expect(detail.subviews.count == 2)
+        for row in rows + details {
+            for field in row.subviews.compactMap({ $0 as? NSTextField }) {
+                #expect(abs(field.frame.midY - row.bounds.midY) <= 1)
+                #expect(field.menu === row.menu)
+            }
+        }
 
         let button = try #require(views.compactMap { $0 as? ActionButton }.first { $0.identifier?.rawValue == "detail" })
         button.performClick(nil)

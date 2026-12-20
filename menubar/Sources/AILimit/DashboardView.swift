@@ -252,6 +252,26 @@ private final class DashboardCanvas: DashboardBox {
                 body.subviews.forEach { $0.menu = menu }
             }
             top += height
+            for row in section.rows.dropFirst() {
+                let subrow = box("balanceDetail", NSRect(x: 14, y: top, width: inner, height: 16), in: container)
+                let title = [row.title, row.detail].compactMap { $0 }.joined(separator: " · ")
+                let caption = text(title, subrow.bounds, size: 10, color: row.urgent ? row.color : muted, in: subrow)
+                if !row.value.isEmpty {
+                    let amount = text(row.value, subrow.bounds, size: 10, weight: .semibold,
+                                      color: row.color, alignment: .right, in: subrow)
+                    amount.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+                    amount.frame.size.width = ceil(amount.fittingSize.width)
+                    amount.frame.origin.x = inner - amount.frame.width
+                    caption.frame.size.width = max(0, amount.frame.minX - 6)
+                }
+                subrow.menu = body.menu
+                subrow.toolTip = tooltip
+                subrow.subviews.forEach {
+                    $0.menu = body.menu
+                    $0.toolTip = tooltip
+                }
+                top += subrow.frame.height
+            }
         }
         top += 6
         container.setFrameSize(NSSize(width: width, height: top))
@@ -361,10 +381,14 @@ private final class DashboardCanvas: DashboardBox {
             icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             icon.contentTintColor = dashboardColor(foreground)
             pill.addSubview(icon)
-            let valueWidth: CGFloat = alert.value.hasSuffix("%") ? 44 : min(90, width * 0.36)
+            let valueFont = NSFont.systemFont(ofSize: 12, weight: .bold)
+            let valueWidth = min(width * 0.4, ceil((alert.value as NSString).size(withAttributes: [.font: valueFont]).width) + 4)
             let trailing: CGFloat = alert.signIn == nil ? valueWidth : 72
-            text(alert.title, NSRect(x: 34, y: 0, width: width - trailing - 48, height: pill.frame.height),
-                 size: 11, weight: .medium, color: foreground, in: pill)
+            let titleWidth = width - trailing - 48
+            let titleFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+            let compact = (alert.title as NSString).size(withAttributes: [.font: titleFont]).width + 4 > titleWidth
+            text(alert.title, NSRect(x: 34, y: 0, width: titleWidth, height: pill.frame.height),
+                 size: compact ? 10 : 11, weight: .medium, color: foreground, in: pill)
             if let url = alert.signIn {
                 // The whole row is clickable; the pill on top of it shows that it is.
                 let row = signInButton("", url: url, frame: pill.bounds, filled: false, in: pill)

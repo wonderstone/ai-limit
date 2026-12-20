@@ -5,7 +5,7 @@ struct DashboardContent {
         case provider(Provider), billing(Billing)
     }
 
-    /// `.balances` is one line per provider; `.keys` is the single LLM API summary bar.
+    /// Balance sections start with a summary followed by any compact reminders.
     enum Layout { case standard, balances, keys }
 
     struct Block {
@@ -37,6 +37,9 @@ struct DashboardContent {
         var detail: String? = nil
         var freshness = false
         var urgency: String? = nil
+        var isExpiry = false
+
+        var urgent: Bool { urgency == "red" || urgency == "yellow" }
 
         static func riskColor(_ percent: Double?) -> UInt32 {
             guard let percent else { return 0x71717a }
@@ -112,7 +115,11 @@ struct DashboardContent {
             for item in items {
                 let severity = item.percent ?? (item.urgency == "red" ? 0 : item.urgency == "yellow" ? 20 : 100)
                 if severity <= 20 {
-                    alerts.append(Alert(title: "\(code) · \(item.title)", value: item.value, severity: severity))
+                    var title = "\(code) · \(item.title)"
+                    if item.percent == nil, let detail = item.detail, !detail.isEmpty {
+                        title += " · \(detail)"
+                    }
+                    alerts.append(Alert(title: title, value: item.value, severity: severity))
                 }
             }
             let signIn = SignIn.required(reading) ? signInURL : nil
@@ -157,7 +164,7 @@ struct DashboardContent {
             return Section(title: title, source: .billing(billing), rows: [spend])
         }
 
-        /// One provider on one line. The full readings still feed the alerts and the tooltip.
+        /// Keep expiry reminders visible while retaining all readings in the tooltip.
         func balance(_ provider: Provider, _ color: UInt32, _ code: String, warning: Record? = nil,
                      value: @escaping (Record) -> [String], rows: (Record) -> [Row]) -> Section? {
             section(.provider(provider), title: provider.name, code: code, rows: rows) { items, reading in
@@ -165,12 +172,13 @@ struct DashboardContent {
                 let urgent = items.first { $0.urgency == "red" } ?? items.first { $0.urgency == "yellow" }
                 let tint = warning.flatMap(keyWarning) ?? urgent?.color
                 var details = items.map { item in
-                    ["\(item.title) \(item.value)", item.detail].compactMap { $0 }.joined(separator: " · ")
+                    let line = item.value.isEmpty ? item.title : "\(item.title) \(item.value)"
+                    return [line, item.detail].compactMap { $0 }.joined(separator: " · ")
                 }
                 if tint != nil, let message = warning?.text("warning_message") { details.append(message) }
                 return [Row(title: provider.name, value: parts.isEmpty ? "—" : parts.joined(separator: " · "),
                             color: parts.isEmpty ? 0x71717a : tint ?? 0xf4f4f5,
-                            detail: details.joined(separator: "\n"))]
+                            detail: details.joined(separator: "\n"))] + items.filter(\.isExpiry)
             }.map { item in
                 var item = item
                 item.tint = color
@@ -184,9 +192,7 @@ struct DashboardContent {
             section(.provider(.gemini), title: "Gemini App", code: "GM",
                     badge: routing.dashboardBadge("gemini", labels), rows: builder.gemini),
             credit(.google, labels("AI Studio · API credits", "AI Studio · API 赠金"), 0x86efac, "GG"),
-            section(.provider(.googleFlow), title: "Google Flow", code: "GF", badge: metered) {
-                builder.metered($0, title: labels("Flow credits", "Flow 点数"), balance: "balance_total", color: 0x86efac)
-            },
+            section(.provider(.googleFlow), title: "Google Flow", code: "GF", badge: metered, rows: builder.googleFlow),
         ])
 
         let claude = quota?.providers["claude"] ?? [:]
@@ -232,13 +238,9 @@ struct DashboardContent {
                 [builder.amount(labels("API balance", "API 余额"), $0.number("total_usd"), currency: "USD", color: 0xfbbf24)]
             },
             balance(.runninghub, 0x818cf8, "RH", value: { reading in
-                [reading.number("remain_points").map { "\(labels.number($0)) \(labels("pts", "积分"))" },
+                [reading.number("remain_points").map(builder.pointsWithUnit),
                  money(reading.number("remain_money"), reading.text("currency"))].compactMap { $0 }
-            }) {
-                builder.metered($0, title: labels("Points", "积分"), balance: "remain_points", color: 0x818cf8)
-                + [builder.amount(labels("Wallet", "钱包"), $0.number("remain_money"),
-                                  currency: $0.text("currency"), color: 0x818cf8)]
-            },
+            }, rows: builder.runningHub),
         ].compactMap { $0 }
         let payAsYouGo = balances.isEmpty ? nil
             : Block(layout: .balances, title: labels("Pay-as-you-go", "按量余额"), color: 0x2dd4bf,
@@ -424,14 +426,42 @@ private struct DashboardReadings {
         return rows
     }
 
-    func metered(_ reading: Record, title: String, balance: String, color: UInt32) -> [Row] {
-        let total = reading.number(balance)
+    func googleFlow(_ reading: Record) -> [Row] {
+        let expiry = expiringRow(labels("Expiring next", "即将到期"), reading.object("next_expiring_tranche"), color: 0x86efac)
+        let credits = meteredBalance(reading, title: labels("Flow credits", "Flow 点数"), balance: "balance_total", color: 0x86efac)
+        return [expiry, credits].compactMap { $0 }
+    }
+
+    func runningHub(_ reading: Record) -> [Row] {
+        let points = meteredBalance(reading, title: labels("Points", "积分"), balance: "remain_points", color: 0x818cf8)
+        let wallet = amount(labels("Wallet", "钱包"), reading.number("remain_money"),
+                            currency: reading.text("currency"), color: 0x818cf8)
+        return [pointsExpiry(reading), points, wallet].compactMap { $0 }
+    }
+
+    func pointsWithUnit(_ value: Double) -> String {
+        "\(labels.number(value)) \(labels("pts", "积分"))"
+    }
+
+    private func pointsExpiry(_ reading: Record) -> Row? {
         let tranche = reading.object("next_expiring_tranche")
-        let expiry = expiringRow(labels("Expiring next", "即将到期"), tranche, color: color)
+        let remaining = tranche.number("remaining") ?? 0
+        let trancheDate = labels.date(tranche["expires_at"])
+        let fallback = labels.date(reading["points_next_expiry"])
+        let date = remaining > 0 ? trancheDate ?? fallback : fallback ?? trancheDate
+        guard remaining > 0 || date != nil else { return nil }
+        let points = remaining > 0 ? remaining : reading.number("points_expiring_next") ?? 0
+        let urgency = tranche.text("urgency")
+        return Row(title: remaining > 0 ? labels("Expiring next", "即将到期") : labels("Points expire", "积分到期"),
+                   value: points > 0 ? pointsWithUnit(points) : "", color: expiryColor(urgency, normal: 0xa5b4fc),
+                   detail: date, urgency: urgency, isExpiry: true)
+    }
+
+    private func meteredBalance(_ reading: Record, title: String, balance: String, color: UInt32) -> Row {
+        let total = reading.number(balance)
         let detail = labels.date(reading.value("reset_at") ?? reading.value("reset_time"))
-        let row = Row(title: title, value: total.map(formatPoints) ?? "—",
-                      color: total == nil ? 0x71717a : color, detail: detail)
-        return [expiry, row].compactMap { $0 }
+        return Row(title: title, value: total.map(formatPoints) ?? "—",
+                   color: total == nil ? 0x71717a : color, detail: detail)
     }
 
     func amount(_ title: String, _ value: Double?, currency: String?, color: UInt32, detail: String? = nil) -> Row {
@@ -442,9 +472,13 @@ private struct DashboardReadings {
     private func expiringRow(_ title: String, _ tranche: Record, color: UInt32, currency: String? = nil) -> Row? {
         guard let remaining = tranche.number("remaining"), remaining > 0 else { return nil }
         let urgency = tranche.text("urgency")
-        let tint: UInt32 = urgency == "red" ? 0xf87171 : urgency == "yellow" ? 0xfbbf24 : color
         return Row(title: title, value: currency.map { formatAmount(remaining, currency: $0) } ?? formatPoints(remaining),
-                   color: tint, detail: labels.date(tranche["expires_at"]), urgency: urgency)
+                   color: expiryColor(urgency, normal: color), detail: labels.date(tranche["expires_at"]),
+                   urgency: urgency, isExpiry: true)
+    }
+
+    private func expiryColor(_ urgency: String?, normal: UInt32) -> UInt32 {
+        urgency == "red" ? 0xf87171 : urgency == "yellow" ? 0xfbbf24 : normal
     }
 
     func formatAmount(_ value: Double, currency: String?) -> String {
