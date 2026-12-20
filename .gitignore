@@ -1,6 +1,11 @@
 .ai/
 .codex-runtime/
+.venv/
+__pycache__/
+**/__pycache__/
 dist/
 build/
+menubar/.build/
+menubar/dist/
 menubar/dist-*/
 menubar/build-*/

@@ -1,0 +1,13 @@
+{
+  "schema_version": "gj_workspace_hygiene/v1",
+  "main_branch": "main",
+  "max_local_branches": 6,
+  "max_merged_branches": 0,
+  "max_worktrees": 4,
+  "max_untracked_files": 20,
+  "keep_branches": [],
+  "retained_dirs": [
+    {"path": "menubar/dist-*", "max_entries": 0}
+  ],
+  "archive_dir": "~/.global-jade/archive/branches"
+}

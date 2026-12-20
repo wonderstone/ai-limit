@@ -19,3 +19,7 @@
 {"at":"2026-12-20T12:37:26+13:00","card":"24","stage":"done","who":"air-antigravity-gj"}
 {"at": "2026-12-20T15:05:07+13:00", "card": "25", "stage": "implement", "who": "controller"}
 {"at": "2026-12-20T15:16:27+13:00", "card": "25", "stage": "done", "who": "controller"}
+{"at": "2026-12-21T10:11:33+13:00", "card": "26", "stage": "implement", "who": "controller"}
+{"at": "2026-12-21T10:11:33+13:00", "card": "27", "stage": "implement", "who": "controller"}
+{"at": "2026-12-21T10:11:33+13:00", "card": "28", "stage": "implement", "who": "controller"}
+{"at": "2026-12-21T10:13:10+13:00", "card": "26", "stage": "done", "who": "controller"}
