@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wonderstone/ai-limit/go-core/internal/model"
+	"github.com/wonderstone/ai-limit/go-core/internal/providers"
 	"github.com/wonderstone/ai-limit/go-core/internal/store"
 )
 
@@ -318,5 +319,84 @@ func TestStaleWhileRevalidate(t *testing.T) {
 	}
 	if p := e.CachedProvider(t.Context(), "venice"); p["total_usd"] != 2.0 || p["stale"] != nil || calls.Load() != 2 {
 		t.Fatal("refresh not published")
+	}
+}
+
+// A brief non-auth Google failure (agy /usage hiccup, sidecar outage,
+// degraded payload, timeout) must serve the last good reading marked stale
+// instead of flipping to available=false/unknown_error, and must never ask
+// for a human. An auth failure still clears the last good reading.
+func TestGoogleTransientFallback(t *testing.T) {
+	live := func() row {
+		return row{"available": true, "observed_at": model.ISO(time.Now()), "summary": row{"quota_state": "live", "remaining_percent": 75}}
+	}
+	type googleStep struct {
+		name  string
+		fetch func() (row, error)
+		stale bool
+	}
+	steps := []googleStep{
+		{"live", func() (row, error) { return live(), nil }, false},
+		{"agy /usage unknown error", func() (row, error) { return nil, errors.New("agy /usage: exit status 1") }, true},
+		{"sidecar and cli unavailable", func() (row, error) {
+			return nil, &providers.Error{Code: "antigravity app: antigravity_endpoint_unavailable; agy /usage: agy_partial_screen"}
+		}, true},
+		{"degraded payload", func() (row, error) {
+			return row{"available": true, "summary": row{"quota_state": "unavailable", "remaining_percent": nil}}, nil
+		}, true},
+		{"timeout", func() (row, error) { return failure("google", "network timeout"), nil }, true},
+		{"recovered", func() (row, error) { return live(), nil }, false},
+	}
+	var step atomic.Int32
+	e := testEngine(t, config(t), "google", func(context.Context, Options) (row, error) {
+		return steps[step.Load()].fetch()
+	})
+	for i, s := range steps {
+		step.Store(int32(i))
+		p := e.Quota(t.Context(), false, true).Providers["google"]
+		if p["available"] != true || (p["stale"] == true) != s.stale || p["needs_human"] != false || p["error_class"] != nil ||
+			obj(p["summary"])["remaining_percent"] != 75.0 {
+			t.Fatalf("%s: %v", s.name, p)
+		}
+		if s.stale && p["stale_reason"] != "probe_error" {
+			t.Fatalf("%s: stale_reason %v", s.name, p["stale_reason"])
+		}
+	}
+
+	// Auth failures are not transient: no stale masking, and the last good
+	// reading is dropped so a later probe error cannot resurrect it.
+	steps = append(steps,
+		googleStep{"auth", func() (row, error) {
+			return nil, &providers.Error{Code: "google_auth_expired", Status: 401, Auth: true}
+		}, false},
+		googleStep{"probe after auth", func() (row, error) { return nil, errors.New("agy /usage: exit status 1") }, false},
+	)
+	for i := len(steps) - 2; i < len(steps); i++ {
+		step.Store(int32(i))
+		p := e.Quota(t.Context(), false, true).Providers["google"]
+		if p["available"] != false || p["stale"] == true {
+			t.Fatalf("%s: %v", steps[i].name, p)
+		}
+		if steps[i].name == "probe after auth" && (p["error_class"] != "unknown_error" || p["needs_human"] != false || p["error_code"] != probeError) {
+			t.Fatalf("%s: %v", steps[i].name, p)
+		}
+	}
+}
+
+// With a fresh menu bar snapshot, a Google probe error uses that real
+// observation instead of failing.
+func TestGoogleProbeErrorUsesWidget(t *testing.T) {
+	c := config(t)
+	c.WidgetPath = filepath.Join(c.Home, "widget.json")
+	now := time.Now()
+	g := row{"observed_at": model.ISO(now), "quota_state": "live", "quota_groups": []any{row{"display_name": "Gemini Models"}},
+		"buckets": []any{row{"group_display_name": "Gemini Models", "remaining_percent": 60}}, "summary": row{"remaining_percent": 60, "quota_state": "live"}}
+	if err := store.WriteJSON(c.WidgetPath, row{"cached_at": float64(now.Unix()), "google": g}); err != nil {
+		t.Fatal(err)
+	}
+	e := testEngine(t, c, "google", func(context.Context, Options) (row, error) { return nil, errors.New("agy /usage: exit status 1") })
+	p := e.Quota(t.Context(), false, true).Providers["google"]
+	if p["available"] != true || p["needs_human"] != false || obj(p["summary"])["remaining_percent"] != 60.0 || obj(p["cache"])["status"] != "widget-hit" {
+		t.Fatal(p)
 	}
 }

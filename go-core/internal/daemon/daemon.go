@@ -182,7 +182,11 @@ func (r Runner) Check(ctx context.Context) error {
 	var parts []string
 	for _, name := range []string{"claude", "codex", "deepseek", "google"} {
 		p := q.Providers[name]
+		// A skipped tick keeps the last known value, so a one-tick flicker
+		// cannot reset the threshold baseline and re-fire alerts on recovery.
+		keep := func() { carry(&state, prev, name) }
 		if p == nil || p["stale"] == true || p["cache_stale"] == true || model.Truth(p["error"]) {
+			keep()
 			continue
 		}
 		if name == "deepseek" {
@@ -199,6 +203,7 @@ func (r Runner) Check(ctx context.Context) error {
 			continue
 		}
 		if p["available"] != true {
+			keep()
 			continue
 		}
 		label, window, unit := "Claude", "5h", "5 小时内"
@@ -207,6 +212,7 @@ func (r Runner) Check(ctx context.Context) error {
 		switch name {
 		case "codex":
 			if p["source"] != "web" {
+				keep()
 				continue
 			}
 			label = "CodeX"
@@ -214,10 +220,11 @@ func (r Runner) Check(ctx context.Context) error {
 		case "google":
 			label, window, unit = "Google", "daily", "日额度"
 			field, old = &state.Google, prev.Google
-			value = model.Obj(p["summary"])["remaining_percent"]
+			value = googleRemaining(p)
 		}
 		n, ok := model.Number(value)
 		if !ok {
+			keep()
 			continue
 		}
 		if name != "google" {
@@ -238,4 +245,60 @@ func (r Runner) Check(ctx context.Context) error {
 	}
 	r.log(strings.Join(parts, " | "))
 	return store.WriteJSON(path, state)
+}
+
+// carry copies the previous reading of a skipped provider into state.
+func carry(state *model.DaemonState, prev model.DaemonState, name string) {
+	switch name {
+	case "claude":
+		state.Claude = prev.Claude
+	case "codex":
+		state.Codex = prev.Codex
+	case "deepseek":
+		state.DeepSeek = prev.DeepSeek
+	case "google":
+		state.Google = prev.Google
+	}
+}
+
+const geminiGroup = "Gemini Models"
+
+// googleRemaining prefers the Antigravity "Gemini Models" group, so an
+// exhausted "Claude and GPT models" group waiting for reset does not raise a
+// Google alert while Gemini still has quota. It takes the lowest enabled
+// remaining_percent in that group and falls back to the overall summary only
+// when the payload has no Gemini Models group or buckets at all.
+func googleRemaining(p model.Object) any {
+	var buckets []any
+	found := false
+	for _, v := range model.List(p["groups"]) {
+		g := model.Obj(v)
+		if strings.TrimSpace(model.Text(g["display_name"])) == geminiGroup {
+			found = true
+			buckets = append(buckets, model.List(g["buckets"])...)
+		}
+	}
+	if !found {
+		for _, v := range model.List(p["buckets"]) {
+			if b := model.Obj(v); strings.TrimSpace(model.Text(b["group_display_name"])) == geminiGroup {
+				found = true
+				buckets = append(buckets, b)
+			}
+		}
+	}
+	if !found {
+		return model.Obj(p["summary"])["remaining_percent"]
+	}
+	var lowest any
+	low := math.Inf(1)
+	for _, v := range buckets {
+		b := model.Obj(v)
+		if b["disabled"] == true {
+			continue
+		}
+		if n, ok := model.Number(b["remaining_percent"]); ok && n < low {
+			low, lowest = n, n
+		}
+	}
+	return lowest
 }

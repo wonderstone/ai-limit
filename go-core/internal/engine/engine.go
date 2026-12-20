@@ -147,7 +147,7 @@ func (e *Engine) submit(name string, o Options, w store.Widget) *flight {
 				if ctx.Err() == nil && !o.Required && name != "api_credits" {
 					if goodReading(name, f.result) {
 						e.good[name] = entry[row]{time.Now(), f.result}
-					} else if !transient(f.result) {
+					} else if !retryable(name, f.result) {
 						// A later timeout must never resurrect a signed-out account.
 						delete(e.good, name)
 					}
@@ -194,7 +194,16 @@ func (e *Engine) collect(ctx context.Context, name string, o Options, w store.Wi
 		if errors.Is(err, context.DeadlineExceeded) {
 			return failure(name, "network timeout")
 		}
-		return failure(name, "collector failed")
+		p := failure(name, "collector failed")
+		if name == "google" && probeFailure(err) {
+			// Prefer a fresh real observation from the menu bar bridge; the
+			// aggregate path may still fall back to the last good reading.
+			if snap := widgetSnapshot(name, w.Data, "", time.Now()); snap != nil {
+				return snap
+			}
+			p["error_code"] = probeError
+		}
+		return p
 	}
 	if p == nil {
 		if o.Required {
@@ -358,7 +367,7 @@ func (e *Engine) provider(ctx context.Context, name string, f *flight, direct bo
 		return failure(name, msg)
 	}
 	p := model.Clone(f.result)
-	if !direct && transient(p) {
+	if !direct && retryable(name, p) {
 		if fallback := e.stale(name, "probe_error", model.Text(p["error"])); fallback != nil {
 			return fallback
 		}

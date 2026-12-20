@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRunningHubPointsAndCache(t *testing.T) {
@@ -132,5 +134,49 @@ func TestRunningHubRejectsUntrustedOrigin(t *testing.T) {
 	for _, base := range []string{"https://example.com", "http://www.runninghub.ai", "https://sentinel@127.0.0.1", "https://www.runninghub.cn/?a=sentinel"} {
 		_, err := c.RunningHub(t.Context(), Session{Token: "sentinel", BaseURL: base})
 		quotaError(t, err, false)
+	}
+}
+
+// A hanging optional site lookup must not discard the already-read wallet.
+func TestRunningHubHangingExpiryKeepsWallet(t *testing.T) {
+	dir := t.TempDir()
+	saveRunningHubCache(dir, runningHubCache{Observed: "2026-11-10T09:00:00Z", Batches: []Data{
+		{"source": "bonus", "remaining": 20.0, "expires_at": "2026-12-09T14:27:00Z"},
+	}})
+	var siteDeadline time.Duration
+	c := quotaClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/uc/openapi/accountStatus":
+			io.WriteString(w, `{"code":"0","data":{"remainMoney":"4.3470","currency":"cny","remainPoint":23.62}}`)
+		case "/uc/bill/v2/pointRecords":
+			d, _ := r.Context().Deadline()
+			siteDeadline = time.Until(d)
+			<-r.Context().Done()
+		default:
+			t.Error("unexpected endpoint")
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	d, err := c.RunningHubStatus(ctx, Session{Token: "key", SiteToken: "web", CacheDir: dir}, true)
+	if err != nil || ctx.Err() != nil {
+		t.Fatalf("wallet discarded: %v %v", err, ctx.Err())
+	}
+	if d["remain_money"] != 4.347 || d["remain_points"] != 23.62 || d["points_expiry_source"] != "cached" ||
+		d["points_next_expiry"] != "2026-12-09T14:27:00Z" || d["points_expiring_next"] != 20.0 {
+		t.Fatal(d)
+	}
+	if siteDeadline <= 0 || siteDeadline > 1100*time.Millisecond || time.Since(start) > 1400*time.Millisecond {
+		t.Fatalf("site lookup not bounded: deadline %v elapsed %v", siteDeadline, time.Since(start))
+	}
+
+	// A mismatched cache is still reported as stale_mismatch, wallet intact.
+	saveRunningHubCache(dir, runningHubCache{Observed: "2026-11-10T09:00:00Z", Batches: []Data{{"remaining": 900.0}}})
+	ctx2, cancel2 := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer cancel2()
+	d, err = c.RunningHubStatus(ctx2, Session{Token: "key", SiteToken: "web", CacheDir: dir}, true)
+	if err != nil || d["remain_points"] != 23.62 || d["points_expiry_source"] != "stale_mismatch" || d["point_batches"] != nil {
+		t.Fatal(d, err)
 	}
 }
