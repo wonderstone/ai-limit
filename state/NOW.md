@@ -1,6 +1,6 @@
 # 此刻
 
-更新：2026-12-21 10:13 NZDT（controller）
+更新：2026-12-21 10:21 NZDT（controller）
 
 ## 一句话现状
 
@@ -13,7 +13,7 @@
 ## 进行中
 
 - #27 [P1] 修复 Google 瞬态误报、RunningHub 超时吞余额 [go-core/internal/daemon/daemon.go,go-core/internal/providers/runninghub.go,go-core/internal/engine/]：版本：0.4.2。预期：daemon 瞬态不清空 prev 且 Gemini 正常时不反复刷 CRITICAL；RunningHub 可选到期拆短子超时回落缓存不吞主余额；google 瞬态错回落新鲜缓存；go test -race 全绿。进展：12-21 10:11 已定位 daemon.go prev 丢失与 runninghub.go:108 ctx.Err() 根因，派 Codex 隔离工作树并行修复。下一步：Codex 交回后跨厂独立复审，与 #28 合并发版 0.4.2 并双机真机复验。
-- #28 [P1] 落地单入口纯 Go 自动化规则链硬门禁(20261219-04) [go-core/cmd/ai-limit-gate/,scripts/release_dual_mac.sh]：版本：0.4.2。预期：单入口 go run ./cmd/ai-limit-gate --repo .. fail-closed 拦 .py 回流、go-core 读 ops-console、Version/UserAgent 漂移、shell 语法与 lipo 倒置，接入 release_dual_mac.sh 且单测全绿。进展：12-21 10:11 响应 20261219-04 与 12-21 自检共识，派 Codex 在隔离工作树并行实现纯 Go 规则链硬门禁。下一步：Codex 交回后跨厂独立复审，与 #27 合并发版 0.4.2。
+- #28 [P1] 落地单入口纯 Go 自动化规则链硬门禁(20261219-04) [go-core/cmd/ai-limit-gate/,scripts/release_dual_mac.sh]：版本：0.4.2。预期：单入口 go run ./cmd/ai-limit-gate --repo .. fail-closed 拦 .py 回流、go-core 读 ops-console、Version/UserAgent 漂移、shell 语法与 lipo 倒置，接入 release_dual_mac.sh 且单测全绿。进展：12-21 10:21 Codex 实现 + Claude 跨厂复审 PASS(blocking:0) 已合入 main；首跑实测抓出并清掉 AirM4 隐藏 113MB .venv，5/5 门禁全绿。下一步：随 0.4.2 双机发版验证上线并结卡。此前：原下一步：Codex 交回后跨厂独立复审，与 #27 合并发版 0.4.2；12-21 10:11 响应 20261219-04 与 12-21 自检共识，派 Codex 在隔离工作树并行实现纯 Go 规则链硬门禁
 
 ## 等你拍板
 
