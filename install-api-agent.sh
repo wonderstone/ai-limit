@@ -92,7 +92,16 @@ cat > "$STAGED_PLIST" <<EOF
 EOF
 
 plutil -lint "$STAGED_PLIST" >/dev/null
-launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-mv -f "$STAGED_PLIST" "$PLIST"
-launchctl bootstrap "$DOMAIN" "$PLIST"
+if [[ -f "$PLIST" ]] && cmp -s "$STAGED_PLIST" "$PLIST" && launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+  rm -f "$STAGED_PLIST"
+  launchctl kickstart -k "$DOMAIN/$LABEL"
+else
+  launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  for _ in $(seq 1 25); do
+    launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || break
+    sleep 0.2
+  done
+  mv -f "$STAGED_PLIST" "$PLIST"
+  launchctl bootstrap "$DOMAIN" "$PLIST"
+fi
 echo "loaded $LABEL -> http://127.0.0.1:17655 (logs: $LOG_DIR)"
