@@ -56,6 +56,7 @@ struct Labels {
 struct ReadingPresentation {
     let labels: Labels
     let period: String
+    var now: Date = .now
 
     /// Drops empty secondary currencies; an account with no funds keeps its first line.
     static func visibleBalances(_ balances: [Record]) -> [Record] {
@@ -146,7 +147,7 @@ struct ReadingPresentation {
                 } else if credits.flag("has_credits") || credits.number("balance") != nil {
                     rows.append(count(title, credits.number("balance")))
                 }
-                let batches = Self.activeGrants(credits.list("batches"))
+                let batches = Self.activeGrants(credits.list("batches"), now: now)
                 if batches.count > 1 {
                     rows += cappedBatches(batches) { batch in
                         guard let rem = batch.number("remaining") else { return nil }
@@ -210,7 +211,7 @@ struct ReadingPresentation {
                 amount(totalName, reading.number("remain_money"), reading.text("currency")),
                 count(labels("Active tasks", "运行任务"), reading.number("current_task_counts")),
             ]
-            let batches = Self.activeGrants(reading.list("point_batches"))
+            let batches = Self.activeGrants(reading.list("point_batches"), now: now)
             if batches.count > 1 {
                 rows += cappedBatches(batches) { batch in
                     guard let rem = batch.number("remaining") else { return nil }
@@ -252,8 +253,8 @@ struct ReadingPresentation {
         let currency = reading.text("currency")
         let promoBalance = reading.number("promotional_balance")
         let purchasedBalance = reading.number("purchased_balance")
-        let activePromo = Self.activeGrants(reading.list("grants"))
-        let activePurchased = Self.activeGrants(reading.list("purchased_grants"))
+        let activePromo = Self.activeGrants(reading.list("grants"), now: now)
+        let activePurchased = Self.activeGrants(reading.list("purchased_grants"), now: now)
         let promoExpiry = Self.singleCoveringGrant(activePromo, balance: promoBalance)?.value("expires_at")
         let purchasedExpiry = Self.singleCoveringGrant(activePurchased, balance: purchasedBalance)?.value("expires_at")
         var rows: [QuotaLine?] = [

@@ -109,7 +109,8 @@ import Testing
     """.utf8))
 
     let labels = Labels(language: "zh")
-    let view = ReadingPresentation(labels: labels, period: "7d")
+    let fixedNow = try #require(JSONValue.string("2026-12-21T20:00:00Z").date)
+    let view = ReadingPresentation(labels: labels, period: "7d", now: fixedNow)
 
     let codexLines = view.provider(.codex, try #require(quota.providers["codex"]))
     #expect(codexLines.contains { $0.label == "赠金批次" && $0.detail == labels.day(.string("2027-01-20T00:00:00Z")) })

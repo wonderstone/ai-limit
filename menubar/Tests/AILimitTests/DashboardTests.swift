@@ -752,8 +752,9 @@ func apiCreditExpiriesAndCompactResetTimesRenderVisiblyAcrossProviders(language:
             "observed_at": .string("2026-12-21T19:59:30Z"),
         ]
 
+        let fixedNow = try #require(JSONValue.string("2026-12-21T20:00:00Z").date)
         let liveQuota = Quota(providers: providers, apiCredits: .init(providers: credits), generatedAt: nil)
-        let content = DashboardContent(quota: liveQuota, preferences: preferences, routing: routing)
+        let content = DashboardContent(quota: liveQuota, preferences: preferences, routing: routing, now: fixedNow)
 
         let surface = DashboardSurface()
         let scroll = try #require(surface.view as? NSScrollView)
@@ -820,7 +821,7 @@ func apiCreditExpiriesAndCompactResetTimesRenderVisiblyAcrossProviders(language:
         ]
         let fbContent = DashboardContent(
             quota: Quota(providers: providers, apiCredits: .init(providers: fallbackCredits), generatedAt: nil),
-            preferences: preferences, routing: routing)
+            preferences: preferences, routing: routing, now: fixedNow)
         let fbClaude = fbContent.columns[1][0].sections[1].rows
         #expect(fbClaude[0].title == labels("Expiring next", "即将到期"))
         #expect(fbClaude[0].detail == claudeDay)
@@ -851,7 +852,7 @@ func apiCreditExpiriesAndCompactResetTimesRenderVisiblyAcrossProviders(language:
         ]
         let b1Content = DashboardContent(
             quota: Quota(providers: providers, apiCredits: .init(providers: b1Credits), generatedAt: nil),
-            preferences: preferences, routing: routing)
+            preferences: preferences, routing: routing, now: fixedNow)
         let b1OpenAI = b1Content.columns[1][1].sections[1].rows
         let b1Promo = try #require(b1OpenAI.first { $0.title == labels("Promotional", "赠送余额") })
         let b1Purchased = try #require(b1OpenAI.first { $0.title == labels("Purchased", "购买余额") })

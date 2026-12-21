@@ -63,9 +63,9 @@ struct DashboardContent {
     let alerts: [Alert]
 
     init(quota: Quota?, preferences: Preferences, routing: RoutingSummary,
-         apiUnavailable: Bool = false, pageFailures: Set<String> = []) {
+         apiUnavailable: Bool = false, pageFailures: Set<String> = [], now: Date = .now) {
         let labels = preferences.labels
-        let builder = DashboardReadings(labels: labels, apiUnavailable: apiUnavailable)
+        let builder = DashboardReadings(labels: labels, apiUnavailable: apiUnavailable, now: now)
         let mint: UInt32 = 0x34d399
         let lavender: UInt32 = 0xa5b4fc
         let blue: UInt32 = 0x93c5fd
@@ -293,6 +293,7 @@ private struct DashboardReadings {
 
     let labels: Labels
     let apiUnavailable: Bool
+    let now: Date
 
     func stale(_ reading: Record) -> Bool {
         apiUnavailable || ReadingPresentation(labels: labels, period: "7d").isStale(reading)
@@ -408,8 +409,8 @@ private struct DashboardReadings {
         let isUrgent = ["red", "yellow"].contains(tranche.text("urgency"))
         let promo = reading.number("promotional_balance")
         let purchased = reading.number("purchased_balance")
-        let activePromo = ReadingPresentation.activeGrants(reading.list("grants"))
-        let activePurchased = ReadingPresentation.activeGrants(reading.list("purchased_grants"))
+        let activePromo = ReadingPresentation.activeGrants(reading.list("grants"), now: now)
+        let activePurchased = ReadingPresentation.activeGrants(reading.list("purchased_grants"), now: now)
         let coveringPromo = ReadingPresentation.singleCoveringGrant(activePromo, balance: promo)
         let coveringPurchased = ReadingPresentation.singleCoveringGrant(activePurchased, balance: purchased)
         let promoPartial = !activePromo.isEmpty && coveringPromo == nil
