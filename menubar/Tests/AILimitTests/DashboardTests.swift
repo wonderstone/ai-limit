@@ -985,6 +985,61 @@ func promotionalCreditExpiryHighlightsAndAlertsByThresholdAndBuffer(language: St
         #expect(urgentClAlerts.count == 1)
         #expect(urgentClAlerts[0].critical == true)
         #expect(urgentClAlerts[0].title.contains(labels("12h", "12小时")))
+
+        // B1 regression: multi-batch promo ($50 in 5d + $100 in 60d) + earlier purchased tranche ($20 in 3d)
+        let in3Days = JSONValue.string("2026-12-24T20:00:00Z")
+        let in60Days = JSONValue.string("2027-02-19T20:00:00Z")
+        credits["openai"] = [
+            "currency": .string("USD"),
+            "promotional_balance": .number(150), "purchased_balance": .number(20),
+            "grants": .array([
+                .object(["remaining": .number(50), "expires_at": in5Days, "spendable": .bool(true)]),
+                .object(["remaining": .number(100), "expires_at": in60Days, "spendable": .bool(true)]),
+            ]),
+            "purchased_grants": .array([
+                .object(["remaining": .number(20), "expires_at": in3Days, "spendable": .bool(true)]),
+            ]),
+            "next_expiring_tranche": .object([
+                "remaining": .number(20), "expires_at": in3Days, "urgency": .string("normal"),
+            ]),
+        ]
+        let b1MultiContent = DashboardContent(
+            quota: Quota(providers: quota.providers, apiCredits: .init(providers: credits), generatedAt: nil),
+            preferences: preferences, routing: routing, now: fixedNow)
+        let b1MultiAlerts = b1MultiContent.alerts.filter { $0.title.hasPrefix("OA ·") }
+        #expect(b1MultiAlerts.count == 1)
+        #expect(b1MultiAlerts[0].critical == true)
+        #expect(b1MultiAlerts[0].title.contains(tag5))
+
+        // Exact boundary checks: 168h -> red (7d), 168h+1m -> yellow (8d), 15d -> normal (0 alerts)
+        for (iso, expectedCritical, expectedTag) in [
+            ("2026-12-28T20:00:00Z", true as Bool?, labels("7d", "7天") as String?),
+            ("2026-12-28T20:01:00Z", false as Bool?, labels("8d", "8天") as String?),
+            ("2027-01-05T20:00:00Z", nil as Bool?, nil as String?),
+        ] {
+            var boundaryCredits = quota.apiCredits.providers
+            boundaryCredits["claude"] = [
+                "currency": .string("USD"),
+                "promotional_balance": .number(50), "purchased_balance": .number(0),
+                "grants": .array([.object([
+                    "remaining": .number(50), "expires_at": .string(iso), "spendable": .bool(true),
+                ])]),
+                "next_expiring_tranche": .object([
+                    "remaining": .number(50), "expires_at": .string(iso), "urgency": .string("normal"),
+                ]),
+            ]
+            let bc = DashboardContent(
+                quota: Quota(providers: quota.providers, apiCredits: .init(providers: boundaryCredits), generatedAt: nil),
+                preferences: preferences, routing: routing, now: fixedNow)
+            let alerts = bc.alerts.filter { $0.title.hasPrefix("CL ·") }
+            if let expectedCritical, let expectedTag {
+                #expect(alerts.count == 1)
+                #expect(alerts[0].critical == expectedCritical)
+                #expect(alerts[0].title.contains("(\(expectedTag))"))
+            } else {
+                #expect(alerts.isEmpty)
+            }
+        }
     }
 }
 

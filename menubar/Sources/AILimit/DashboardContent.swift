@@ -484,15 +484,17 @@ private struct DashboardReadings {
             rows.append(amount(title, reading.number("total"), currency: currency, color: color,
                                detail: totalExpiry))
         } else {
-            let inlinePromoUrgency = (emittedExpiring && trancheMatchesPromo) || promoPartial ? nil : promoTrancheUrgency
+            let inlinePromoUrgency = (emittedExpiring && trancheMatchesPromo) ? nil : promoTrancheUrgency
+            let inlinePromoExpiry = inlinePromoUrgency != nil ? (promoExpiryValue ?? earliestPromo?.expiresAt) : promoExpiryValue
+            let inlinePromoDay = labels.day(inlinePromoExpiry)
             let inlinePromoDetail: String? = {
-                guard let promoDay else { return nil }
-                if inlinePromoUrgency != nil, let tag = remainingTag(promoExpiryValue) {
-                    return "\(promoDay) (\(tag))"
+                guard let inlinePromoDay else { return nil }
+                if inlinePromoUrgency != nil, let tag = remainingTag(inlinePromoExpiry) {
+                    return "\(inlinePromoDay) (\(tag))"
                 }
-                return promoDay
+                return inlinePromoDay
             }()
-            let inlinePromoCompact = (inlinePromoUrgency != nil && inlinePromoDetail != promoDay) ? promoDay : nil
+            let inlinePromoCompact = (inlinePromoUrgency != nil && inlinePromoDetail != inlinePromoDay) ? inlinePromoDay : nil
             var promoRow = amount(labels("Promotional", "赠送余额"), promo, currency: currency,
                                   color: expiryColor(inlinePromoUrgency, normal: color), detail: inlinePromoDetail)
             promoRow.compactDetail = inlinePromoCompact
