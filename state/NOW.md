@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-22 09:14 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-22 09:31 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-`#31` 已双机上线（`29af16d` / `0.4.5 (398)`，看板 31/31 全部完成）：响应主人反馈并完成全厂商 live `/v1/quota` 漏显审计，一次性修复 4 处 UI 漏显/丢弃——① Claude 与 OpenAI API 赠金/购金行内显示 `YYYY-MM-DD` 到期日（单批零增高、多批/部分覆盖或黄红临期自动出 `即将到期` 行，且严格隔离赠金/购金不误归属）；② Google AI Studio 与 Codex 到期日统一带年份 `YYYY-MM-DD`（消除跨年歧义并修复 Codex 英文行 `161.1pt > 159pt` 丢日期）；③ `DashboardView.drawRow` 增加 `MM/dd HH:mm` 紧凑回退（修复 Antigravity `Claude + GPT · Weekly` 中英文 `200.2pt/207.1pt > 185pt` 静默丢重置时间，tooltip 保留完整时间）；④ 明细弹窗补齐单批到期与多批次上限展示。经 Claude 跨厂三轮独立生产复审 `PASS | blocking: 0`（揪出并闭环 `promoFallback` 误归属与时钟单测两处真缺陷）、`ai-limit-gate` 5/5 + Go 13 包 `-race` + Swift 19 测全绿，Air / Mini 双机 `/health` 均为 `0.4.5 (398) ready` 且 `widget_bridge.healthy = true`（11/11 fresh）。
+`#32` 已双机上线（`636ab95` / `0.4.6 (399)`，看板 32/32 全部完成）：实现 API 有效赠金临期警示色高亮与底部「需要注意」同步告警——仅作用于剩余 `>$5` 的有效赠金（与 Global-Jade `#276` `$5` 安全缓冲对齐，保持 `go-core` 24h/48h 后端契约与购买余额/Flow/Codex/RunningHub 不误报），距到期 `≤14 天` 琥珀黄、`≤7 天` 珊瑚红并在行内与告警胶囊附带 `(N天)` / `(N小时)` 倒计时；单批 0px 零增高不重复告警，多批高亮 `即将到期` 行并在购买批次更早到期时回落赠金行不漏报。经 Claude 跨厂两轮生产复审 `PASS | blocking: 0`、`ai-limit-gate` 5/5 + Go 13 包 `-race` + Swift 20 测全绿，Air / Mini 双机 `/health` 均为 `0.4.6 (399) ready` 且 `widget_bridge.healthy = true`（11/11 fresh）。
 
 ## 当前目标
 
