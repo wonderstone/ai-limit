@@ -17,30 +17,46 @@ import (
 )
 
 func main() {
-	cfg := engine.DefaultConfig()
-	if cfg.Home == "" {
-		os.Exit(1)
+	if code := run(engine.DefaultConfig(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr); code != 0 {
+		os.Exit(code)
 	}
-	if len(os.Args) == 2 && os.Args[1] == "import-page" {
-		data, err := io.ReadAll(io.LimitReader(os.Stdin, 4097))
+}
+
+// run returns the process exit code. A zero code returns from main normally.
+func run(cfg engine.Config, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if cfg.Home == "" {
+		return 1
+	}
+	if len(args) == 1 && args[0] == "import-page" {
+		data, err := io.ReadAll(io.LimitReader(stdin, 4097))
 		pages := &store.Pages{Dir: store.ConfigDir(cfg.Home)}
 		if err == nil {
 			err = pages.Import(data)
 		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			fmt.Fprintln(stderr, err)
+			return 1
 		}
-		return
+		return 0
 	}
-	if len(os.Args) != 1 {
-		os.Exit(2)
+	if len(args) != 0 {
+		return 2
 	}
-	produce(cfg, os.Stdin, os.Stdout)
+	produce(cfg, stdin, stdout)
+	return 0
+}
+
+// refresher is the part of engine.MenuBridge that the line protocol drives.
+type refresher interface {
+	RefreshPages(context.Context) map[string]bool
+	Refresh(context.Context, engine.MenuInput) error
 }
 
 func produce(cfg engine.Config, input io.Reader, output io.Writer) {
-	bridge := engine.NewMenuBridge(cfg)
+	serve(engine.NewMenuBridge(cfg), input, output)
+}
+
+func serve(bridge refresher, input io.Reader, output io.Writer) {
 	reader := bufio.NewScanner(input)
 	reader.Buffer(make([]byte, 64<<10), 2<<20)
 	reply := json.NewEncoder(output)
