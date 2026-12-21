@@ -122,26 +122,55 @@ private final class DashboardCanvas: DashboardBox {
             let banner = box("routing", NSRect(x: margin, y: top, width: innerWidth, height: 22),
                              fill: 0x1c2430, border: 0x2e3b4e, radius: 7)
             let pad: CGFloat = 9
-            var leftWidth = innerWidth - 2 * pad
-            if let byok = routingByok {
-                let byokText = routing == nil ? "⚡ \(byok.text)" : byok.text
-                let byokField = text(byokText, NSRect(x: pad, y: 0, width: leftWidth, height: 22),
-                                     size: 9.5, weight: .semibold, color: 0xfbbf24,
-                                     alignment: routing == nil ? .left : .right, in: banner)
+            let usable = innerWidth - 2 * pad
+            let gap: CGFloat = 8
+            func fit(_ value: String, size: CGFloat, weight: NSFont.Weight) -> CGFloat {
+                ceil(label(value, size: size, weight: weight).fittingSize.width)
+            }
+            if let routing, let byok = routingByok {
+                let candidates = [byok.text, byok.compact, byok.badge].compactMap { $0 }
+                let left10 = fit(routing, size: 10, weight: .medium)
+                let left9 = fit(routing, size: 9, weight: .medium)
+                var chosen: (leftSize: CGFloat, byokSize: CGFloat, byokText: String, byokWidth: CGFloat)?
+                for candidate in candidates {
+                    let w = fit(candidate, size: 9.5, weight: .semibold)
+                    if left10 + gap + w <= usable {
+                        chosen = (10, 9.5, candidate, w)
+                        break
+                    }
+                }
+                if chosen == nil {
+                    for candidate in candidates {
+                        let w = fit(candidate, size: 9, weight: .semibold)
+                        if left9 + gap + w <= usable {
+                            chosen = (9, 9, candidate, w)
+                            break
+                        }
+                    }
+                }
+                let finalLeftSize = chosen?.leftSize ?? 9
+                let finalByokSize = chosen?.byokSize ?? 9
+                let finalByokText = chosen?.byokText ?? byok.badge
+                let byokWidth = chosen?.byokWidth ?? min(fit(finalByokText, size: finalByokSize, weight: .semibold), usable * 0.42)
+                let byokX = innerWidth - pad - byokWidth
+                let leftWidth = max(0, byokX - pad - gap)
+                let byokField = text(finalByokText, NSRect(x: byokX, y: 0, width: byokWidth, height: 22),
+                                     size: finalByokSize, weight: .semibold, color: 0xfbbf24, alignment: .right, in: banner)
                 byokField.identifier = NSUserInterfaceItemIdentifier("routingByok")
                 byokField.toolTip = byok.tooltip
-                if routing != nil {
-                    let maxByok = max(0, innerWidth * 0.48)
-                    let byokWidth = min(ceil(byokField.fittingSize.width), maxByok)
-                    byokField.frame.origin.x = innerWidth - pad - byokWidth
-                    byokField.frame.size.width = byokWidth
-                    leftWidth = max(0, byokField.frame.minX - pad - 10)
+                if leftWidth > 0 {
+                    let leftField = text(routing, NSRect(x: pad, y: 0, width: leftWidth, height: 22),
+                                         size: finalLeftSize, weight: .medium, color: 0xcbd5e1, in: banner)
+                    leftField.toolTip = routing
                 }
-            }
-            if let routing, leftWidth > 0 {
-                let font10 = NSFont.systemFont(ofSize: 10, weight: .medium)
-                let fits10 = (routing as NSString).size(withAttributes: [.font: font10]).width <= leftWidth
-                let field = text(routing, NSRect(x: pad, y: 0, width: leftWidth, height: 22),
+            } else if let byok = routingByok {
+                let byokField = text("⚡ \(byok.text)", NSRect(x: pad, y: 0, width: usable, height: 22),
+                                     size: 9.5, weight: .semibold, color: 0xfbbf24, alignment: .left, in: banner)
+                byokField.identifier = NSUserInterfaceItemIdentifier("routingByok")
+                byokField.toolTip = byok.tooltip
+            } else if let routing {
+                let fits10 = fit(routing, size: 10, weight: .medium) <= usable
+                let field = text(routing, NSRect(x: pad, y: 0, width: usable, height: 22),
                                  size: fits10 ? 10 : 9, weight: .medium, color: 0xcbd5e1, in: banner)
                 field.toolTip = routing
             }

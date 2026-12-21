@@ -1102,13 +1102,25 @@ func routingBannerRendersByokCreditPoolsWithoutClippingOrExtraHeight(language: S
         let leftField = try #require(banner.subviews.compactMap { $0 as? NSTextField }.first {
             $0.identifier?.rawValue != "routingByok"
         })
-        #expect(byokField.stringValue == byok.text)
-        #expect(byokField.toolTip == byok.tooltip)
-        #expect(byokField.textColor == dashboardColor(0xfbbf24))
+        // B1 regression: default 660pt MUST keep the ENTIRE routing line (including Blocked/禁派) AND BYOK untruncated!
+        #expect(leftField.frame.width >= ceil(leftField.fittingSize.width))
         #expect(byokField.frame.width >= ceil(byokField.fittingSize.width))
+        #expect(byokField.stringValue.hasPrefix(expectedPrefix))
+        #expect(byokField.toolTip == byok.tooltip)
+        #expect(leftField.toolTip == withByok.baseSummary(labels))
+        #expect(byokField.textColor == dashboardColor(0xfbbf24))
         #expect(leftField.frame.maxX < byokField.frame.minX)
         #expect(abs(byokField.frame.midY - banner.bounds.midY) <= 1)
         #expect(abs(leftField.frame.midY - banner.bounds.midY) <= 1)
+
+        // Wide window (820pt): full BYOK text fits alongside full routing line
+        scroll.setFrameSize(NSSize(width: 820, height: 850))
+        scroll.layoutSubtreeIfNeeded()
+        let wideBanner = try #require(document.subviews.first { $0.identifier?.rawValue == "routing" })
+        let wideByok = try #require(wideBanner.subviews.compactMap { $0 as? NSTextField }.first {
+            $0.identifier?.rawValue == "routingByok"
+        })
+        #expect(wideByok.stringValue == byok.text)
 
         // Narrow 420pt width: left and right fields must never overlap
         scroll.setFrameSize(NSSize(width: 420, height: 440))

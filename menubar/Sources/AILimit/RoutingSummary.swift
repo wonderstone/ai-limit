@@ -9,6 +9,8 @@ struct RoutingSummary {
 
     struct ByokSummary: Equatable {
         let text: String
+        let compact: String?
+        let badge: String
         let tooltip: String
     }
 
@@ -70,9 +72,25 @@ struct RoutingSummary {
         let pools = byokCreditPools
         guard let first = pools.first else { return nil }
         let prefix = text("BYOK", "BYOK赠金")
-        let short = pools.count > 1 ? "\(prefix) \(first) +\(pools.count - 1)" : "\(prefix) \(first)"
+        let extra = pools.count > 1 ? " +\(pools.count - 1)" : ""
+        let short = "\(prefix) \(first)\(extra)"
+        let compact = Self.compactByokLabel(first, prefix: prefix, extraCount: pools.count - 1)
+        let badge = "\(prefix) ×\(pools.count)"
         let full = text("BYOK credits: ", "BYOK 赠金：") + pools.joined(separator: ", ")
-        return ByokSummary(text: short, tooltip: full)
+        return ByokSummary(text: short, compact: compact, badge: badge, tooltip: full)
+    }
+
+    private static func compactByokLabel(_ first: String, prefix: String, extraCount: Int) -> String? {
+        guard let open = first.firstIndex(of: "("),
+              let close = first.lastIndex(of: ")"), open < close else { return nil }
+        let providerRaw = String(first[..<open])
+        let provider = providerRaw.hasSuffix("-api") ? String(providerRaw.dropLast(4)) : providerRaw
+        let inside = first[first.index(after: open)..<close]
+        guard let slash = inside.lastIndex(of: "/") else { return nil }
+        let expiry = inside[inside.index(after: slash)...]
+        guard !provider.isEmpty, !expiry.isEmpty else { return nil }
+        let extra = extraCount > 0 ? "+\(extraCount)" : ""
+        return "\(prefix) \(provider)(\(expiry))\(extra)"
     }
 
     func baseSummary(_ text: Labels) -> String? {
