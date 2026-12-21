@@ -38,7 +38,8 @@ trap 'if [[ -n "$STAGE" ]]; then rm -rf "$STAGE"; fi' EXIT
 APP="$STAGE/ai-limit.app"
 mkdir -p "$APP/Contents/"{MacOS,Helpers,Resources}
 
-SWIFT_ARGS=(--package-path "$MENUBAR" --arch arm64 --configuration release)
+# Any compiler warning fails the build (Swift 6 zero-warning gate).
+SWIFT_ARGS=(--package-path "$MENUBAR" --arch arm64 --configuration release -Xswiftc -warnings-as-errors)
 swift build "${SWIFT_ARGS[@]}"
 BIN_DIR=$(swift build "${SWIFT_ARGS[@]}" --show-bin-path)
 install -m 0755 "$BIN_DIR/AILimit" "$APP/Contents/MacOS/ai-limit"

@@ -372,9 +372,16 @@ enum BrowserCookies {
         }
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let password = item as? Data, !password.isEmpty else {
+              let password = item as? Data, let key = derivedKey(password: password) else {
             throw ReadError.unavailableKey
         }
+        return key
+    }
+
+    /// Chromium's macOS cookie key: PBKDF2-HMAC-SHA1(password, "saltysalt", 1003) → AES-128.
+    /// Internal (not private) only so tests can exercise it without the Keychain.
+    static func derivedKey(password: Data) -> Data? {
+        guard !password.isEmpty else { return nil }
         let salt: [UInt8] = Array("saltysalt".utf8)
         var key = Data(count: kCCKeySizeAES128)
         let status = key.withUnsafeMutableBytes { derived in
@@ -384,11 +391,14 @@ enum BrowserCookies {
                                       1003, derived.bindMemory(to: UInt8.self).baseAddress, derived.count)
             }
         }
-        guard status == kCCSuccess else { throw ReadError.unavailableKey }
-        return key
+        return status == kCCSuccess ? key : nil
     }
 
-    private static func decode(_ ciphertext: Data, host: String, verifyHost: Bool, key: Data) throws -> String {
+    /// Decrypts a Chromium `v10` value (prefix already removed). Internal only for tests.
+    static func decode(_ ciphertext: Data, host: String, verifyHost: Bool, key: Data) throws -> String {
+        guard !ciphertext.isEmpty, ciphertext.count % kCCBlockSizeAES128 == 0 else {
+            throw ReadError.unavailableKey
+        }
         let iv = [UInt8](repeating: 0x20, count: kCCBlockSizeAES128)
         var clear = Data(count: ciphertext.count + kCCBlockSizeAES128)
         var count = 0

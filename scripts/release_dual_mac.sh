@@ -33,7 +33,8 @@ echo "==> Running rule-chain gate (ai-limit-gate)"
 
 echo "==> Testing Go and Swift"
 (cd go-core && go vet ./... && go test -race -count=1 ./...)
-swift test --package-path menubar --arch arm64
+# Swift 6 compiles with zero warnings; keep it that way (strict concurrency, deprecations).
+swift test --package-path menubar --arch arm64 -Xswiftc -warnings-as-errors
 
 RELEASE_STAGE=$(mktemp -d -t ai-limit-release)
 trap 'rm -rf "$RELEASE_STAGE"' EXIT
