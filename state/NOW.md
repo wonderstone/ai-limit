@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-21 19:00 NZDT（controller）
+更新：2026-12-21 19:06 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-`#29` 已双机上线（`90522be` / `0.4.3 (396)`，看板 29/29 全部完成）：`RoutingSummary.swift` 补齐两处 UI 兜底——① `dashboardBadge` 在 `surplus_percent == nil`（如 Google 刚满血重置到 100%）时回退显示角色 + `remaining_percent`（`自动主力 · 100%` / `Auto primary · 100%`），不再吞徽章；② 顶部 `summary` 与卡片 `dashboardBadge` 共用 `eligibleDelegates` 过滤 `dispatch_only`，杜绝 Codex 同时出现在「委派」与「禁派」且保持 `委派#N` 顺位一致。经 Claude 跨厂独立复审 PASS、`ai-limit-gate` 5/5 + Go 13 包 `-race` + Swift 16 测全绿，Air / Mini 双机 `/health` 均为 `0.4.3 (396) ready` 且 `widget_bridge.healthy = true`。
+`#30` 已双机上线（`a258573` / `0.4.4 (397)`，看板 30/30 全部完成）：已完成 `#263` Google Antigravity 双周子桶 0px 零增高 UI 对齐——顶部条显示 `Google/<active_bucket_label>`、`Google` 卡片大标题角标带主桶名（兼容 `idle_full` 与空结余兜底）、`Antigravity` 子标题右侧展示副桶独立节奏，全量浮窗维持 `816 / 850 pt` 单屏零滚动。经 Claude 两轮跨厂独立复审 `PASS | blocking: 0`、`ai-limit-gate` 5/5 + Go 13 包 `-race` + Swift 17 测全绿，Air / Mini 双机 `/health` 均为 `0.4.4 (397) ready` 且 `widget_bridge.healthy = true`（11/11 fresh）。
 
 ## 当前目标
 
@@ -12,7 +12,7 @@
 
 ## 进行中
 
-- #30 对齐 #263 Google Antigravity 双周子桶 0px UI 展示 [menubar/Sources/AILimit/RoutingSummary.swift,menubar/Sources/AILimit/DashboardContent.swift,menubar/Tests/AILimitTests/DashboardTests.swift,go-core/internal/model/model.go,go-core/internal/providers/client.go]：版本：0.4.4。预期：实测 live ops-console state.json：① 顶部条显示 Google/<active_bucket_label>；② Google 大标题角标带主桶名(兼容 idle_full/null surplus)；③ Antigravity 子标题右侧 0px 展示副桶节奏；旧快照零回归，Swift+Go+gate 全绿发 0.4.4。进展：12-21 19:00 收到 Tristan 放行(ff44ff)，已核对 live state.json 双桶实时结构，开始实现 RoutingSummary 与 DashboardContent 0px 对齐并补单测。下一步：本地提交后送 Claude 跨厂独立复审，通过即双机发版 0.4.4 并知会 air-antigravity-gj。
+- 无
 
 ## 等你拍板
 
