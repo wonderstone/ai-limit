@@ -1,6 +1,6 @@
 # 此刻
 
-更新：2026-12-21 14:00 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-21 19:00 NZDT（controller）
 
 ## 一句话现状
 
@@ -12,7 +12,7 @@
 
 ## 进行中
 
-- 无
+- #30 对齐 #263 Google Antigravity 双周子桶 0px UI 展示 [menubar/Sources/AILimit/RoutingSummary.swift,menubar/Sources/AILimit/DashboardContent.swift,menubar/Tests/AILimitTests/DashboardTests.swift,go-core/internal/model/model.go,go-core/internal/providers/client.go]：版本：0.4.4。预期：实测 live ops-console state.json：① 顶部条显示 Google/<active_bucket_label>；② Google 大标题角标带主桶名(兼容 idle_full/null surplus)；③ Antigravity 子标题右侧 0px 展示副桶节奏；旧快照零回归，Swift+Go+gate 全绿发 0.4.4。进展：12-21 19:00 收到 Tristan 放行(ff44ff)，已核对 live state.json 双桶实时结构，开始实现 RoutingSummary 与 DashboardContent 0px 对齐并补单测。下一步：本地提交后送 Claude 跨厂独立复审，通过即双机发版 0.4.4 并知会 air-antigravity-gj。
 
 ## 等你拍板
 
