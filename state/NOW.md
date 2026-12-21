@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-21 13:56 NZDT（controller）
+更新：2026-12-21 14:00 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-12-21 每周联合自检（`20261209-08`）全部 3 张 P1 卡（`#26`、`#27`、`#28`）已闭环并随 **`0.4.2 / 395`**（`2852f67`）双机上线（看板 28/28 全部完成）：① 双机累计清零 ~383 MB 旧 Python 残留并补齐 `state/hygiene.json`；② 修复 `daemon.go` 瞬态清空基线与 Google 误报 `0%`（Air/Mini 实测均从 `Google=0%` 恢复为 `Google=74%`）、`runninghub.go` 只读缓存超时回退及 `engine.go` Google 瞬态 `widget`/lastGood 兜底；③ 落地纯 Go 单入口规则链硬门禁 `go-core/cmd/ai-limit-gate` 并接入 `scripts/release_dual_mac.sh`（5/5 全绿，30s 双机发版一把过）。Air 12/12、Mini 11/11 全绿，双机 `/health` 均为 `0.4.2 (395) ready` 且 `widget_bridge.healthy = true`。
+`#29` 已双机上线（`90522be` / `0.4.3 (396)`，看板 29/29 全部完成）：`RoutingSummary.swift` 补齐两处 UI 兜底——① `dashboardBadge` 在 `surplus_percent == nil`（如 Google 刚满血重置到 100%）时回退显示角色 + `remaining_percent`（`自动主力 · 100%` / `Auto primary · 100%`），不再吞徽章；② 顶部 `summary` 与卡片 `dashboardBadge` 共用 `eligibleDelegates` 过滤 `dispatch_only`，杜绝 Codex 同时出现在「委派」与「禁派」且保持 `委派#N` 顺位一致。经 Claude 跨厂独立复审 PASS、`ai-limit-gate` 5/5 + Go 13 包 `-race` + Swift 16 测全绿，Air / Mini 双机 `/health` 均为 `0.4.3 (396) ready` 且 `widget_bridge.healthy = true`。
 
 ## 当前目标
 
@@ -12,7 +12,7 @@
 
 ## 进行中
 
-- #29 补 RoutingSummary 两处 UI 兜底（满血徽章+委派过滤禁派） [menubar/Sources/AILimit/RoutingSummary.swift,menubar/Tests/AILimitTests/DashboardTests.swift,go-core/internal/model/model.go,go-core/internal/providers/client.go]：版本：0.4.3。预期：实测 live state.json：google 无 surplus_percent 时显示「自动主力 · 100%」不吞徽章；顶部委派与卡片委派#N 过滤 dispatch_only 防 Codex 重复；Swift+Go+gate 全绿发 0.4.3。进展：12-21 13:56 已完成 RoutingSummary.swift 修复、单测与 0.4.3 版本递增，Swift 16 测 + ai-limit-gate 全绿，送 Claude 跨厂独立复审。下一步：Claude 复审通过后双机发版 0.4.3，回投 air-antigravity-gj 并结卡。
+- 无
 
 ## 等你拍板
 
