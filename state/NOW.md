@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-22 09:31 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-22 09:49 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-`#32` 已双机上线（`636ab95` / `0.4.6 (399)`，看板 32/32 全部完成）：实现 API 有效赠金临期警示色高亮与底部「需要注意」同步告警——仅作用于剩余 `>$5` 的有效赠金（与 Global-Jade `#276` `$5` 安全缓冲对齐，保持 `go-core` 24h/48h 后端契约与购买余额/Flow/Codex/RunningHub 不误报），距到期 `≤14 天` 琥珀黄、`≤7 天` 珊瑚红并在行内与告警胶囊附带 `(N天)` / `(N小时)` 倒计时；单批 0px 零增高不重复告警，多批高亮 `即将到期` 行并在购买批次更早到期时回落赠金行不漏报。经 Claude 跨厂两轮生产复审 `PASS | blocking: 0`、`ai-limit-gate` 5/5 + Go 13 包 `-race` + Swift 20 测全绿，Air / Mini 双机 `/health` 均为 `0.4.6 (399) ready` 且 `widget_bridge.healthy = true`（11/11 fresh）。
+`#33` 已双机上线（`4c478e3` / `0.4.7 (400)`，看板 33/33 全部完成）：已完成 `gj hook watch` / 18790 / `ai-limit` 三端推荐对齐——`RoutingSummary` 直读 `~/.global-jade/ops-console/state.json` 的 `resources.byok_credit_pools`，在顶部 22pt 推荐条右侧采用「路由行优先 + BYOK 三档分级自适应」（完整串 `BYOK赠金 openai-api(182USD/8天) +1` → 紧凑 `BYOK赠金 openai(8天)+1` → 徽章 `BYOK赠金 ×2`），保证默认 660pt 宽下完整路由（含 `禁派`）与 BYOK 均零截断、420pt 不重叠、0px 零增高、tooltip 恒保全部池清单且空数组不渲染。经 Claude 跨厂两轮生产复审 `PASS | blocking: 0`、`ai-limit-gate` 5/5 + Go 13 包 `-race` + Swift 21 测全绿，Air / Mini 双机 `/health` 均为 `0.4.7 (400) ready` 且 `widget_bridge.healthy = true`（11/11 fresh）。
 
 ## 当前目标
 
