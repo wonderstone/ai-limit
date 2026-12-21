@@ -832,6 +832,32 @@ func apiCreditExpiriesAndCompactResetTimesRenderVisiblyAcrossProviders(language:
         #expect(fbOpenAI[0].detail == openAIPromoDay)
         #expect(fbOpenAI[1].detail == nil)
         #expect(fbOpenAI[2].detail == nil)
+
+        // 6. B1 regression: missing promo grants + present purchased_grants must NEVER misattribute purchased expiry to Promotional
+        let purchasedOnlyExpiry = JSONValue.string("2027-03-01T00:00:00Z")
+        let purchasedOnlyDay = try #require(labels.day(purchasedOnlyExpiry))
+        var b1Credits = credits
+        b1Credits["openai"] = [
+            "currency": .string("USD"),
+            "promotional_balance": .number(5), "purchased_balance": .number(10),
+            "grants": .null,
+            "purchased_grants": .array([.object([
+                "remaining": .number(10), "expires_at": purchasedOnlyExpiry,
+                "spendable": .bool(true), "expired": .bool(false),
+            ])]),
+            "next_expiring_tranche": .object([
+                "remaining": .number(10), "expires_at": purchasedOnlyExpiry, "urgency": .string("normal"),
+            ]),
+        ]
+        let b1Content = DashboardContent(
+            quota: Quota(providers: providers, apiCredits: .init(providers: b1Credits), generatedAt: nil),
+            preferences: preferences, routing: routing)
+        let b1OpenAI = b1Content.columns[1][1].sections[1].rows
+        let b1Promo = try #require(b1OpenAI.first { $0.title == labels("Promotional", "赠送余额") })
+        let b1Purchased = try #require(b1OpenAI.first { $0.title == labels("Purchased", "购买余额") })
+        #expect(b1Promo.detail == nil)
+        #expect(b1Purchased.detail == purchasedOnlyDay)
+        #expect(b1OpenAI.filter { $0.title == labels("Expiring next", "即将到期") }.count == 0)
     }
 }
 

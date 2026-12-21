@@ -410,20 +410,20 @@ private struct DashboardReadings {
         let purchased = reading.number("purchased_balance")
         let activePromo = ReadingPresentation.activeGrants(reading.list("grants"))
         let activePurchased = ReadingPresentation.activeGrants(reading.list("purchased_grants"))
-        let promoPartial = activePromo.count > 1
-            || (activePromo.count == 1 && promo != nil && (activePromo[0].number("remaining") ?? 0) + 0.01 < promo!)
-        let purchasedPartial = activePurchased.count > 1
-            || (activePurchased.count == 1 && purchased != nil && (activePurchased[0].number("remaining") ?? 0) + 0.01 < purchased!)
+        let coveringPromo = ReadingPresentation.singleCoveringGrant(activePromo, balance: promo)
+        let coveringPurchased = ReadingPresentation.singleCoveringGrant(activePurchased, balance: purchased)
+        let promoPartial = !activePromo.isEmpty && coveringPromo == nil
+        let purchasedPartial = !activePurchased.isEmpty && coveringPurchased == nil
 
         let promoFallback: JSONValue? = {
             guard activePromo.isEmpty, let promo, promo > 0 else { return nil }
             let hasPurchased = (purchased ?? 0) > 0
-            if hasPurchased && activePurchased.isEmpty { return nil }
+            if hasPurchased || !activePurchased.isEmpty { return nil }
             if let remaining = tranche.number("remaining"), remaining + 0.01 < promo { return nil }
             return tranche.value("expires_at") ?? reading.value("next_expiry")
         }()
-        let promoDate = promoPartial ? nil : labels.day(activePromo.first?.value("expires_at") ?? promoFallback)
-        let purchasedDate = purchasedPartial ? nil : labels.day(activePurchased.first?.value("expires_at"))
+        let promoDate = promoPartial ? nil : labels.day(coveringPromo?.value("expires_at") ?? promoFallback)
+        let purchasedDate = purchasedPartial ? nil : labels.day(coveringPurchased?.value("expires_at"))
 
         let isTotalOnly = reading.flag("page_snapshot")
             || (reading.number("total") != nil && promo == nil && purchased == nil)

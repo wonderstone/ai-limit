@@ -64,11 +64,12 @@ struct ReadingPresentation {
     }
 
     /// Active non-expired, spendable credit grants with positive remaining balance, earliest expiry first.
-    static func activeGrants(_ grants: [Record]) -> [Record] {
+    static func activeGrants(_ grants: [Record], now: Date = .now) -> [Record] {
         grants.filter { item in
             !item.flag("expired")
                 && item["spendable"]?.boolean != false
                 && (item.number("remaining") ?? 0) > 0
+                && (item.value("expires_at")?.date.map { $0 > now } ?? true)
         }.sorted { lhs, rhs in
             switch (lhs.value("expires_at")?.date, rhs.value("expires_at")?.date) {
             case let (l?, r?): l < r
@@ -76,6 +77,13 @@ struct ReadingPresentation {
             default: false
             }
         }
+    }
+
+    /// Returns the single active grant when it covers the whole bucket balance without partial truncation.
+    static func singleCoveringGrant(_ active: [Record], balance: Double?) -> Record? {
+        guard active.count == 1 else { return nil }
+        if let balance, (active[0].number("remaining") ?? 0) + 0.01 < balance { return nil }
+        return active[0]
     }
 
     func isStale(_ reading: Record) -> Bool {
@@ -140,7 +148,7 @@ struct ReadingPresentation {
                 }
                 let batches = Self.activeGrants(credits.list("batches"))
                 if batches.count > 1 {
-                    rows += batches.compactMap { batch in
+                    rows += cappedBatches(batches) { batch in
                         guard let rem = batch.number("remaining") else { return nil }
                         let kind = batch.text("grant_type") == "promotional_credit"
                             ? labels("Promo batch", "赠金批次")
@@ -204,7 +212,7 @@ struct ReadingPresentation {
             ]
             let batches = Self.activeGrants(reading.list("point_batches"))
             if batches.count > 1 {
-                rows += batches.compactMap { batch in
+                rows += cappedBatches(batches) { batch in
                     guard let rem = batch.number("remaining") else { return nil }
                     return QuotaLine(label: batch.text("source") ?? labels("Points batch", "积分批次"),
                                      value: labels.number(rem, places: rem.rounded() == rem ? 0 : 2),
@@ -242,26 +250,26 @@ struct ReadingPresentation {
 
     func credit(_ reading: Record) -> [QuotaLine] {
         let currency = reading.text("currency")
+        let promoBalance = reading.number("promotional_balance")
+        let purchasedBalance = reading.number("purchased_balance")
         let activePromo = Self.activeGrants(reading.list("grants"))
         let activePurchased = Self.activeGrants(reading.list("purchased_grants"))
-        let promoExpiry = activePromo.count == 1 ? activePromo[0].value("expires_at") : nil
-        let purchasedExpiry = activePurchased.count == 1 ? activePurchased[0].value("expires_at") : nil
+        let promoExpiry = Self.singleCoveringGrant(activePromo, balance: promoBalance)?.value("expires_at")
+        let purchasedExpiry = Self.singleCoveringGrant(activePurchased, balance: purchasedBalance)?.value("expires_at")
         var rows: [QuotaLine?] = [
             amount(labels("Balance", "余额"), reading.number("total"), currency),
-            amount(labels("Promotional", "赠金"), reading.number("promotional_balance"), currency,
-                   date: promoExpiry, dayOnly: true),
-            amount(labels("Purchased", "已购"), reading.number("purchased_balance"), currency,
-                   date: purchasedExpiry, dayOnly: true),
+            amount(labels("Promotional", "赠金"), promoBalance, currency, date: promoExpiry, dayOnly: true),
+            amount(labels("Purchased", "已购"), purchasedBalance, currency, date: purchasedExpiry, dayOnly: true),
             tranche(reading.object("next_expiring_tranche"), currency: currency, dayOnly: true),
         ]
         if activePromo.count > 1 {
-            rows += activePromo.compactMap { grant in
+            rows += cappedBatches(activePromo) { grant in
                 amount(grant.text("name") ?? labels("Grant batch", "赠金批次"),
                        grant.number("remaining"), currency, date: grant["expires_at"], dayOnly: true)
             }
         }
         if activePurchased.count > 1 {
-            rows += activePurchased.compactMap { grant in
+            rows += cappedBatches(activePurchased) { grant in
                 amount(grant.text("name") ?? labels("Purchased batch", "购金批次"),
                        grant.number("remaining"), currency, date: grant["expires_at"], dayOnly: true)
             }
@@ -276,6 +284,17 @@ struct ReadingPresentation {
             rows.append(QuotaLine(label: labels("Organization", "组织"), value: org))
         }
         return rows.compactMap { $0 }
+    }
+
+    private func cappedBatches(_ items: [Record], limit: Int = 8,
+                               render: (Record) -> QuotaLine?) -> [QuotaLine?] {
+        let rendered = items.compactMap(render)
+        guard rendered.count > limit else { return rendered }
+        let extra = rendered.count - limit
+        return Array(rendered.prefix(limit)) + [
+            QuotaLine(label: labels("More batches", "更多批次"),
+                      value: labels("+\(extra) more", "另有 \(extra) 批")),
+        ]
     }
 
     private func buckets(_ reading: Record) -> [QuotaLine?] {

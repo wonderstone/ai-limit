@@ -126,4 +126,12 @@ import Testing
     let googleLines = view.credit(try #require(quota.apiCredits.providers["google"]))
     #expect(googleLines.contains { $0.label == "Cloud grant A" && $0.detail == labels.day(.string("2027-11-22T11:37:16+00:00")) })
     #expect(googleLines.contains { $0.label == "Cloud grant B" && $0.detail == labels.day(.string("2027-11-25T19:29:59+00:00")) })
+
+    // Past-expired batches without an explicit `expired: true` flag are still excluded from activeGrants.
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let mixed: [Record] = [
+        ["remaining": .number(100), "expires_at": .string("2026-01-01T00:00:00Z")],
+        ["remaining": .number(50), "expires_at": .string("2028-01-01T00:00:00Z")],
+    ]
+    #expect(ReadingPresentation.activeGrants(mixed, now: now).count == 1)
 }
