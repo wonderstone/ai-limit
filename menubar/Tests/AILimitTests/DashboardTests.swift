@@ -1044,6 +1044,106 @@ func promotionalCreditExpiryHighlightsAndAlertsByThresholdAndBuffer(language: St
 }
 
 @MainActor
+@Test(arguments: ["zh", "en"])
+func routingBannerRendersByokCreditPoolsWithoutClippingOrExtraHeight(language: String) throws {
+    _ = NSApplication.shared
+    let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let routingDir = home.appending(path: ".global-jade/ops-console")
+    try FileManager.default.createDirectory(at: routingDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: home) }
+
+    func load(_ json: String) throws -> RoutingSummary {
+        try Data(json.utf8).write(to: routingDir.appending(path: "state.json"))
+        return RoutingSummary.load(home: home, now: Date(timeIntervalSince1970: 100000))
+    }
+
+    let labels = Labels(language: language)
+
+    // Case 1: Live multi-item byok_credit_pools -> compact first item +1, full tooltip, 0px extra height
+    let withByok = try load("""
+    {"generated_ts":100000,"resources":{
+      "primary_dev":"claude","primary_dev_available":true,"primary_dev_mode":"auto",
+      "delegate_ranking":["google","copilot"],
+      "self_budget":{"codex":{"mode":"dispatch_only"}},
+      "byok_credit_pools":["openai-api(182USD/8天)","claude-api(141USD/21天)"],
+      "providers":[
+        {"provider":"claude","remaining_percent":11,"surplus_percent":null},
+        {"provider":"google","surplus_percent":-4.5,"active_bucket_label":"Claude+GPT"},
+        {"provider":"copilot","surplus_percent":-11.5},
+        {"provider":"codex","surplus_percent":-21.6}
+      ]
+    }}
+    """)
+    let byok = try #require(withByok.byokSummary(labels))
+    let expectedPrefix = labels("BYOK", "BYOK赠金")
+    #expect(byok.text == "\(expectedPrefix) openai-api(182USD/8天) +1")
+    #expect(byok.tooltip.contains("openai-api(182USD/8天), claude-api(141USD/21天)"))
+    #expect(withByok.summary(labels)?.hasSuffix("· \(byok.text)") == true)
+
+    try withFixture { quota, preferences, _ in
+        var prefs = preferences
+        prefs.language = language
+        let content = DashboardContent(quota: quota, preferences: prefs, routing: withByok)
+        let surface = DashboardSurface()
+        let scroll = try #require(surface.view as? NSScrollView)
+        scroll.frame = NSRect(origin: .zero, size: DashboardSurface.defaultSize)
+        surface.update(content, labels: labels, version: "v0.4.7 (400)",
+                       routing: withByok.baseSummary(labels), routingByok: withByok.byokSummary(labels),
+                       status: "", actions: [], emptyAction: nil, open: { _ in }) { _ in nil }
+        scroll.layoutSubtreeIfNeeded()
+        let document = try #require(scroll.documentView)
+        #expect(document.frame.height <= DashboardSurface.defaultSize.height)
+
+        let banner = try #require(document.subviews.first { $0.identifier?.rawValue == "routing" })
+        #expect(banner.frame.height == 22)
+        let byokField = try #require(banner.subviews.compactMap { $0 as? NSTextField }.first {
+            $0.identifier?.rawValue == "routingByok"
+        })
+        let leftField = try #require(banner.subviews.compactMap { $0 as? NSTextField }.first {
+            $0.identifier?.rawValue != "routingByok"
+        })
+        #expect(byokField.stringValue == byok.text)
+        #expect(byokField.toolTip == byok.tooltip)
+        #expect(byokField.textColor == dashboardColor(0xfbbf24))
+        #expect(byokField.frame.width >= ceil(byokField.fittingSize.width))
+        #expect(leftField.frame.maxX < byokField.frame.minX)
+        #expect(abs(byokField.frame.midY - banner.bounds.midY) <= 1)
+        #expect(abs(leftField.frame.midY - banner.bounds.midY) <= 1)
+
+        // Narrow 420pt width: left and right fields must never overlap
+        scroll.setFrameSize(NSSize(width: 420, height: 440))
+        scroll.layoutSubtreeIfNeeded()
+        let narrowBanner = try #require(document.subviews.first { $0.identifier?.rawValue == "routing" })
+        let narrowByok = try #require(narrowBanner.subviews.compactMap { $0 as? NSTextField }.first {
+            $0.identifier?.rawValue == "routingByok"
+        })
+        let narrowLeft = try #require(narrowBanner.subviews.compactMap { $0 as? NSTextField }.first {
+            $0.identifier?.rawValue != "routingByok"
+        })
+        #expect(narrowLeft.frame.maxX <= narrowByok.frame.minX)
+    }
+
+    // Case 2: Single item -> no "+N" suffix
+    let singleByok = try load("""
+    {"generated_ts":100000,"resources":{"byok_credit_pools":["openai-api(182USD/8天)"]}}
+    """)
+    #expect(singleByok.byokSummary(labels)?.text == "\(expectedPrefix) openai-api(182USD/8天)")
+    #expect(singleByok.baseSummary(labels) == nil)
+    #expect(singleByok.summary(labels) == "⚡ \(expectedPrefix) openai-api(182USD/8天)")
+
+    // Case 3: Empty array / blank strings -> nil (not rendered)
+    let emptyByok = try load("""
+    {"generated_ts":100000,"resources":{
+      "primary_dev":"claude","primary_dev_available":true,
+      "byok_credit_pools":["", "   "],
+      "providers":[{"provider":"claude","remaining_percent":50}]
+    }}
+    """)
+    #expect(emptyByok.byokSummary(labels) == nil)
+    #expect(emptyByok.summary(labels) == emptyByok.baseSummary(labels))
+}
+
+@MainActor
 private func snapshot(_ view: NSView, to url: URL) throws {
     let window = NSWindow(contentRect: view.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
     window.appearance = NSAppearance(named: .darkAqua)

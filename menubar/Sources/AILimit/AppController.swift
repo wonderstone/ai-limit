@@ -185,7 +185,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             ? labels("No visible providers. Choose providers in Settings.", "没有可见服务。请在设置中选择服务。")
             : status
         dashboard?.title = ["AI Limit", version.map { "v\($0)" }].compactMap { $0 }.joined(separator: " ")
-        dashboardSurface.update(content, labels: labels, version: badge, routing: routing.summary(labels),
+        dashboardSurface.update(content, labels: labels, version: badge,
+                                routing: routing.baseSummary(labels),
+                                routingByok: routing.byokSummary(labels),
                                 status: message, actions: [refreshButton, settingsButton], emptyAction: install,
                                 open: { NSWorkspace.shared.open($0) },
                                 detail: { [weak self] source in

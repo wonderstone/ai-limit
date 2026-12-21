@@ -8,12 +8,14 @@ final class DashboardSurface: NSViewController {
     override func loadView() { view = scroll }
 
     func update(_ content: DashboardContent, labels: Labels, version: String, routing: String?,
+                routingByok: RoutingSummary.ByokSummary? = nil,
                 status: String, actions: [ActionButton], emptyAction: ActionButton?,
                 open: @escaping (URL) -> Void,
                 detail: @escaping (DashboardContent.Source) -> Void = { _ in },
                 menu: @escaping (DashboardContent.Source) -> NSMenu?) {
         _ = view
-        scroll.canvas.update(content, labels: labels, version: version, routing: routing, status: status,
+        scroll.canvas.update(content, labels: labels, version: version, routing: routing,
+                             routingByok: routingByok, status: status,
                              actions: actions, emptyAction: emptyAction, open: open, detail: detail, menu: menu)
         scroll.layoutDashboard()
     }
@@ -60,6 +62,7 @@ private final class DashboardCanvas: DashboardBox {
     private var labels = Labels(language: "en")
     private var version = ""
     private var routing: String?
+    private var routingByok: RoutingSummary.ByokSummary?
     private var status = ""
     private var actions: [ActionButton] = []
     private var emptyAction: ActionButton?
@@ -75,6 +78,7 @@ private final class DashboardCanvas: DashboardBox {
     private let divider: UInt32 = 0x2d313b
 
     func update(_ content: DashboardContent, labels: Labels, version: String, routing: String?,
+                routingByok: RoutingSummary.ByokSummary? = nil,
                 status: String, actions: [ActionButton], emptyAction: ActionButton?,
                 open: @escaping (URL) -> Void,
                 detail: @escaping (DashboardContent.Source) -> Void,
@@ -85,6 +89,7 @@ private final class DashboardCanvas: DashboardBox {
         self.labels = labels
         self.version = version
         self.routing = routing
+        self.routingByok = routingByok
         self.status = status
         self.actions = actions
         self.emptyAction = emptyAction
@@ -113,11 +118,33 @@ private final class DashboardCanvas: DashboardBox {
         }
 
         var top = margin + 36
-        if let routing {
+        if routing != nil || routingByok != nil {
             let banner = box("routing", NSRect(x: margin, y: top, width: innerWidth, height: 22),
                              fill: 0x1c2430, border: 0x2e3b4e, radius: 7)
-            text(routing, NSRect(x: 9, y: 0, width: innerWidth - 18, height: 22),
-                 size: 10, weight: .medium, color: 0xcbd5e1, in: banner)
+            let pad: CGFloat = 9
+            var leftWidth = innerWidth - 2 * pad
+            if let byok = routingByok {
+                let byokText = routing == nil ? "⚡ \(byok.text)" : byok.text
+                let byokField = text(byokText, NSRect(x: pad, y: 0, width: leftWidth, height: 22),
+                                     size: 9.5, weight: .semibold, color: 0xfbbf24,
+                                     alignment: routing == nil ? .left : .right, in: banner)
+                byokField.identifier = NSUserInterfaceItemIdentifier("routingByok")
+                byokField.toolTip = byok.tooltip
+                if routing != nil {
+                    let maxByok = max(0, innerWidth * 0.48)
+                    let byokWidth = min(ceil(byokField.fittingSize.width), maxByok)
+                    byokField.frame.origin.x = innerWidth - pad - byokWidth
+                    byokField.frame.size.width = byokWidth
+                    leftWidth = max(0, byokField.frame.minX - pad - 10)
+                }
+            }
+            if let routing, leftWidth > 0 {
+                let font10 = NSFont.systemFont(ofSize: 10, weight: .medium)
+                let fits10 = (routing as NSString).size(withAttributes: [.font: font10]).width <= leftWidth
+                let field = text(routing, NSRect(x: pad, y: 0, width: leftWidth, height: 22),
+                                 size: fits10 ? 10 : 9, weight: .medium, color: 0xcbd5e1, in: banner)
+                field.toolTip = routing
+            }
             top += 28
         }
 

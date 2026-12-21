@@ -7,6 +7,11 @@ struct RoutingSummary {
         let color: UInt32
     }
 
+    struct ByokSummary: Equatable {
+        let text: String
+        let tooltip: String
+    }
+
     private var resources: Record = [:]
     private var providers: [String: Record] = [:]
 
@@ -55,7 +60,33 @@ struct RoutingSummary {
         delegates.filter { $0 != primary && mode($0) != "dispatch_only" }
     }
 
+    var byokCreditPools: [String] {
+        (resources["byok_credit_pools"]?.array.prefix(8) ?? [])
+            .compactMap { $0.string?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    func byokSummary(_ text: Labels) -> ByokSummary? {
+        let pools = byokCreditPools
+        guard let first = pools.first else { return nil }
+        let prefix = text("BYOK", "BYOK赠金")
+        let short = pools.count > 1 ? "\(prefix) \(first) +\(pools.count - 1)" : "\(prefix) \(first)"
+        let full = text("BYOK credits: ", "BYOK 赠金：") + pools.joined(separator: ", ")
+        return ByokSummary(text: short, tooltip: full)
+    }
+
+    func baseSummary(_ text: Labels) -> String? {
+        let parts = baseSummaryParts(text)
+        return parts.isEmpty ? nil : "⚡ " + parts.joined(separator: " · ")
+    }
+
     func summary(_ text: Labels) -> String? {
+        var parts = baseSummaryParts(text)
+        if let byok = byokSummary(text) { parts.append(byok.text) }
+        return parts.isEmpty ? nil : "⚡ " + parts.joined(separator: " · ")
+    }
+
+    private func baseSummaryParts(_ text: Labels) -> [String] {
         var parts: [String] = []
         if let primary {
             let prefix = isAuto ? "auto→" : ""
@@ -69,7 +100,7 @@ struct RoutingSummary {
         if !blocked.isEmpty {
             parts.append(text("Blocked", "禁派") + " " + blocked.map { description($0, text) }.joined(separator: ", "))
         }
-        return parts.isEmpty ? nil : "⚡ " + parts.joined(separator: " · ")
+        return parts
     }
 
     func dashboardBadge(_ name: String, _ text: Labels) -> Badge? {
