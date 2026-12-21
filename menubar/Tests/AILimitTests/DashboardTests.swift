@@ -459,6 +459,73 @@ func runningHubExpiryIsVisibleInBalancesAndUrgentAlerts(language: String, scenar
     }
 }
 
+@Test func routingSummaryFallsBackWhenSurplusIsNilAndFiltersBlockedDelegates() throws {
+    let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let routingDir = home.appending(path: ".global-jade/ops-console")
+    try FileManager.default.createDirectory(at: routingDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: home) }
+
+    func load(_ json: String) throws -> RoutingSummary {
+        try Data(json.utf8).write(to: routingDir.appending(path: "state.json"))
+        return RoutingSummary.load(home: home, now: Date(timeIntervalSince1970: 100000))
+    }
+
+    let live = try load("""
+    {"generated_ts":100000,"resources":{
+      "primary_dev":"google","primary_dev_available":true,"primary_dev_mode":"auto",
+      "delegate_ranking":["codex","grok","claude","copilot"],
+      "self_budget":{
+        "codex":{"mode":"dispatch_only"},
+        "grok":{"mode":"lean"},
+        "claude":{"mode":"lean"},
+        "copilot":{"mode":"lean"}
+      },
+      "providers":[
+        {"provider":"google","remaining_percent":100,"surplus_percent":null,"hours_to_reset":null,"tier_label":"subscription_paid"},
+        {"provider":"codex","remaining_percent":57,"surplus_percent":-24.3,"hours_to_reset":141.1,"tier_label":"subscription_paid"},
+        {"provider":"grok","remaining_percent":12,"surplus_percent":-2.6,"hours_to_reset":45,"tier_label":"subscription_paid"},
+        {"provider":"claude","remaining_percent":16,"surplus_percent":-6.3,"hours_to_reset":56.1,"tier_label":"subscription_paid"},
+        {"provider":"copilot","remaining_percent":24,"surplus_percent":-10.4,"hours_to_reset":263.1,"tier_label":"subscription_free_limited"},
+        {"provider":"llm_api","remaining_percent":null,"surplus_percent":null,"tier_label":"metered_or_unknown"}
+      ]
+    }}
+    """)
+    let zh = Labels(language: "zh")
+    let en = Labels(language: "en")
+    #expect(live.summary(zh) == "⚡ 主力 auto→Google (100%) · 委派 Grok (-2.6%) > Claude (-6.3%) > Copilot (-10.4%) · 禁派 Codex (-24.3%)")
+    #expect(live.summary(en) == "⚡ Primary auto→Google (100%) · Delegate Grok (-2.6%) > Claude (-6.3%) > Copilot (-10.4%) · Blocked Codex (-24.3%)")
+
+    let googleZh = try #require(live.dashboardBadge("google", zh))
+    #expect(googleZh.text == "自动主力 · 100%")
+    #expect(googleZh.color == 0x86efac)
+    #expect(live.dashboardBadge("google", en)?.text == "Auto primary · 100%")
+
+    let codexZh = try #require(live.dashboardBadge("codex", zh))
+    #expect(codexZh.text == "禁派 · -24.3% · 141h")
+    #expect(codexZh.color == 0xfca5a5)
+    #expect(live.dashboardBadge("grok", zh)?.text == "委派#1·省用 · -2.6% · 45h")
+    #expect(live.dashboardBadge("claude", zh)?.text == "委派#2·省用 · -6.3% · 56h")
+    #expect(live.dashboardBadge("copilot", zh)?.text == "委派#3·省用 · -10.4% · 263h")
+    #expect(live.dashboardBadge("llm_api", zh) == nil)
+
+    let manualAndBlockedNil = try load("""
+    {"generated_ts":100000,"resources":{
+      "primary_dev":"google","primary_dev_available":true,"primary_dev_mode":"manual",
+      "delegate_ranking":["codex"],
+      "self_budget":{"codex":{"mode":"dispatch_only"}},
+      "providers":[
+        {"provider":"google","remaining_percent":100,"surplus_percent":null,"tier_label":"subscription_paid"},
+        {"provider":"codex","remaining_percent":0,"surplus_percent":null,"tier_label":"subscription_paid"}
+      ]
+    }}
+    """)
+    #expect(manualAndBlockedNil.dashboardBadge("google", zh)?.text == "主力 · 100%")
+    #expect(manualAndBlockedNil.dashboardBadge("google", zh)?.color == 0x86efac)
+    #expect(manualAndBlockedNil.dashboardBadge("codex", zh)?.text == "禁派 · 0%")
+    #expect(manualAndBlockedNil.dashboardBadge("codex", zh)?.color == 0xfca5a5)
+    #expect(manualAndBlockedNil.summary(zh) == "⚡ 主力 Google (100%) · 禁派 Codex (0%)")
+}
+
 @MainActor
 private func snapshot(_ view: NSView, to url: URL) throws {
     let window = NSWindow(contentRect: view.bounds, styleMask: [.borderless], backing: .buffered, defer: false)

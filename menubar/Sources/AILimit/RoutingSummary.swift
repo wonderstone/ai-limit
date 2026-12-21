@@ -51,13 +51,17 @@ struct RoutingSummary {
 
     private var isAuto: Bool { resources.text("primary_dev_mode")?.lowercased() == "auto" }
 
+    private var eligibleDelegates: [String] {
+        delegates.filter { $0 != primary && mode($0) != "dispatch_only" }
+    }
+
     func summary(_ text: Labels) -> String? {
         var parts: [String] = []
         if let primary {
             let prefix = isAuto ? "auto→" : ""
             parts.append(text("Primary", "主力") + " " + prefix + description(primary, text))
         }
-        let next = delegates.filter { $0 != primary }.prefix(3)
+        let next = eligibleDelegates.prefix(3)
         if !next.isEmpty {
             parts.append(text("Delegate", "委派") + " " + next.map { description($0, text) }.joined(separator: " > "))
         }
@@ -73,10 +77,9 @@ struct RoutingSummary {
         if provider.text("tier_label") == "metered_credits" {
             return Badge(text: text("Metered", "按量积分"), color: 0xa1a1aa)
         }
-        guard let amount = surplus(provider, text), let value = provider.number("surplus_percent") else { return nil }
         let lean = mode(name) == "lean"
         let blocked = mode(name) == "dispatch_only"
-        let rank = delegates.firstIndex(of: name).map { $0 + 1 }
+        let rank = eligibleDelegates.firstIndex(of: name).map { $0 + 1 }
         var role: String?
         if blocked { role = text("Blocked", "禁派") }
         else if name == primary { role = isAuto ? text("Auto primary", "自动主力") : text("Primary", "主力") }
@@ -85,14 +88,18 @@ struct RoutingSummary {
             let pace = text("Lean", "省用")
             role = role.map { "\($0)·\(pace)" } ?? pace
         }
+        let surplusValue = provider.number("surplus_percent")
+        let amount = surplus(provider, text) ?? provider.number("remaining_percent").map { "\(text.number($0))%" }
+        guard surplusValue != nil || role != nil else { return nil }
         var parts = [role, amount].compactMap { $0 }
         if let hours = provider.number("hours_to_reset"), hours >= 0 {
             parts.append("\(text.number(hours, places: hours < 10 ? 1 : 0))h")
         }
         let color: UInt32
-        if blocked || value <= -15 { color = 0xfca5a5 }
-        else if lean || value < 0 { color = 0xfbbf24 }
-        else if name == primary || (rank ?? Int.max) <= 2 || value >= 5 || provider.text("pace_advice") == "burn_first" {
+        if blocked || (surplusValue.map { $0 <= -15 } ?? false) { color = 0xfca5a5 }
+        else if lean || (surplusValue.map { $0 < 0 } ?? false) { color = 0xfbbf24 }
+        else if name == primary || (rank ?? Int.max) <= 2 || (surplusValue.map { $0 >= 5 } ?? false)
+            || provider.text("pace_advice") == "burn_first" {
             color = 0x86efac
         } else { color = 0xa1a1aa }
         return Badge(text: parts.joined(separator: " · "), color: color)
