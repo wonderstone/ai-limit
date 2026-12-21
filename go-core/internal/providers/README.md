@@ -21,7 +21,7 @@ Use `Client.Profiles` for ordered Claude, Codex or Cloudflare sessions. Each can
 
 ## Billing
 
-- `credits.Client.APIBalances` reads account bindings and accepts sessions keyed by openai, claude and google. The OpenAI Platform session must include the active organization. Claude uses a separate platform.claude.com session. Use `Fetch` for a single binding.
+- `credits.Client.APIBalancesWithSnapshots` reads account bindings and accepts sessions keyed by openai, claude and google. The OpenAI Platform session must include the active organization. Claude uses a separate platform.claude.com session. Use `Fetch` for a single binding.
 - For local access denial, use `credits.LocalAccessError` and `credits.BridgeFallback`. Filter the producer with `credits.BridgeEntry`. A successful reading ages from observed_at for 600 seconds. An allowlisted authentication error ages from checked_at for 1,080 seconds. The maximum retry delay is 900 seconds.
 - `credits.Client.GoogleFlow` accepts ordered sessions and a preferred profile. Use scoped Cookies for passive SSO. A raw Cookie header stays on Flow. The result includes redacted profile diagnostics.
 - `credits.Client.LLMBalances` accepts an environment map and cache lifetime. Use `credits.LLMEnvironment` with explicitly chosen env files and `credits.CacheTTL` for the five-minute default. OpenAI costs have a separate metric type.

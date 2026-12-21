@@ -18,6 +18,66 @@ import (
 	"time"
 )
 
+// codexWindow reads the Balance-group window from collector output. It is a
+// test-only probe of the provider payload shape: the live API path uses
+// engine.codexWindow. Legacy primary data alone does not prove a five-hour
+// window here.
+func codexWindow(d Data, window string) (remaining, reset any) {
+	if window != "weekly" && window != "5h" {
+		return nil, nil
+	}
+	var bucket Data
+	for _, v := range arr(d["groups"]) {
+		g := obj(v)
+		if g["default_group"] != true && !strings.EqualFold(strings.TrimSpace(str(g["display_name"])), "balance") {
+			continue
+		}
+		for _, b := range arr(g["buckets"]) {
+			if obj(b)["window"] == window {
+				bucket = obj(b)
+				break
+			}
+		}
+		if bucket != nil {
+			break
+		}
+	}
+	if bucket == nil {
+		for _, v := range arr(d["buckets"]) {
+			b := obj(v)
+			if b["window"] == window && strings.EqualFold(strings.TrimSpace(str(b["group_display_name"])), "balance") {
+				bucket = b
+				break
+			}
+		}
+	}
+	remaining = bucket["remaining_percent"]
+	if remaining == nil {
+		if n, ok := number(bucket["used_percent"]); ok {
+			remaining = 100 - n
+		}
+	}
+	if remaining == nil {
+		remaining = obj(d["summary"])[window+"_remaining_percent"]
+	}
+	if window == "weekly" {
+		legacy := obj(d["secondary"])
+		if remaining == nil {
+			if n, ok := number(legacy["used_percent"]); ok {
+				remaining = 100 - n
+			}
+		}
+		if bucket == nil {
+			bucket = legacy
+		}
+	}
+	reset = bucket["resets_at"]
+	if reset == nil || reset == "" || reset == float64(0) {
+		reset = bucket["reset_time"]
+	}
+	return
+}
+
 func TestCodexSessionAndExpiries(t *testing.T) {
 	now := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
 	path := filepath.Join(t.TempDir(), "window")
@@ -53,10 +113,10 @@ func TestCodexSessionAndExpiries(t *testing.T) {
 	if e != nil || source != "web" || count != 4 || !fallback.active(now) || d["cookie_source"] != "chosen" {
 		t.Fatal(source, count, e)
 	}
-	if rem, reset := CodexWindow(d, "5h"); rem != 90 || reset != 2000000000. {
+	if rem, reset := codexWindow(d, "5h"); rem != 90 || reset != 2000000000. {
 		t.Fatal(rem, reset)
 	}
-	if rem, reset := CodexWindow(d, "weekly"); rem != 0 || reset != 2000000030. {
+	if rem, reset := codexWindow(d, "weekly"); rem != 0 || reset != 2000000030. {
 		t.Fatal(rem, reset)
 	}
 	summary := obj(d["summary"])
@@ -115,10 +175,10 @@ func TestCodexInventoryAndWindows(t *testing.T) {
 	if d["credits"] != nil || obj(d["rate_limit_reset_credits"])["available_count"] != 0 {
 		t.Fatal(d)
 	}
-	if rem, reset := CodexWindow(d, "5h"); rem != nil || reset != nil {
+	if rem, reset := codexWindow(d, "5h"); rem != nil || reset != nil {
 		t.Error(rem, reset)
 	}
-	if rem, reset := CodexWindow(d, "weekly"); rem != 70. || reset != 77 {
+	if rem, reset := codexWindow(d, "weekly"); rem != 70. || reset != 77 {
 		t.Error(rem, reset)
 	}
 	list := make([]any, 129)

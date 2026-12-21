@@ -24,43 +24,8 @@ func agyBucketID(group, window string) string {
 	return strings.ReplaceAll(strings.ToLower(group), " ", "-") + "-" + window
 }
 
-// AntigravityOrigin resolves a caller-specified, local Antigravity DevTools
-// port to its HTTPS sidecar. Neither remote targets nor target paths are
-// returned. Callers can set Session.BaseURL to the resulting origin.
-func (c *Client) AntigravityOrigin(ctx context.Context, port uint16) (string, error) {
-	if port == 0 {
-		return "", fail("antigravity_port_invalid", false)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	endpoint := "http://127.0.0.1:" + strconv.Itoa(int(port)) + "/json/list"
-	raw, err := c.request(ctx, "GET", endpoint, nil, nil, 1<<20)
-	if err != nil {
-		return "", err
-	}
-	var targets []struct{ URL, Title string }
-	if json.Unmarshal(raw, &targets) != nil {
-		return "", fail("antigravity_targets_invalid", false)
-	}
-	var fallback string
-	for _, target := range targets {
-		origin := agyOrigin(target.URL)
-		if origin == "" {
-			continue
-		}
-		if strings.Contains(target.URL, "/sidecars") || strings.EqualFold(target.Title, "Antigravity") {
-			return origin, nil
-		}
-		if fallback == "" {
-			fallback = origin
-		}
-	}
-	if fallback == "" {
-		return "", fail("antigravity_endpoint_unavailable", false)
-	}
-	return fallback, nil
-}
-
+// agyOrigin accepts only a loopback HTTPS sidecar origin; remote hosts,
+// userinfo and paths are rejected before Session.BaseURL is used.
 func agyOrigin(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") || u.User != nil {

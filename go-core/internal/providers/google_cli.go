@@ -53,12 +53,9 @@ func agyDuration(s string) time.Duration {
 	return d
 }
 
-// ParseAntigravityUsage handles full or partial TUI redraws. The live collector
-// requires both groups and all four windows before using or caching a screen.
-func ParseAntigravityUsage(text string, now time.Time) (Data, error) {
-	return parseAgyScreen(cleanAgy(text), now)
-}
-
+// parseAgyScreen handles full or partial TUI redraws of text already passed
+// through cleanAgy. The live collector requires both groups and all four
+// windows before using or caching a screen.
 func parseAgyScreen(clean string, now time.Time) (Data, error) {
 	if !strings.Contains(strings.ToUpper(clean), "MODELS & QUOTA") {
 		return nil, fail("agy_quota_missing", false)

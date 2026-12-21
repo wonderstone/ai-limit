@@ -149,64 +149,6 @@ func NormalizeCodexRemote(result Data, now time.Time) Data {
 	}
 }
 
-// CodexWindow returns the remaining percentage and reset for the Balance
-// group. Legacy primary data alone does not prove a five-hour window.
-func CodexWindow(d Data, window string) (remaining, reset any) {
-	if window != "weekly" && window != "5h" {
-		return nil, nil
-	}
-	var bucket Data
-	for _, v := range arr(d["groups"]) {
-		g := obj(v)
-		if g["default_group"] != true && !strings.EqualFold(strings.TrimSpace(str(g["display_name"])), "balance") {
-			continue
-		}
-		for _, b := range arr(g["buckets"]) {
-			if obj(b)["window"] == window {
-				bucket = obj(b)
-				break
-			}
-		}
-		if bucket != nil {
-			break
-		}
-	}
-	if bucket == nil {
-		for _, v := range arr(d["buckets"]) {
-			b := obj(v)
-			if b["window"] == window && strings.EqualFold(strings.TrimSpace(str(b["group_display_name"])), "balance") {
-				bucket = b
-				break
-			}
-		}
-	}
-	remaining = bucket["remaining_percent"]
-	if remaining == nil {
-		if n, ok := number(bucket["used_percent"]); ok {
-			remaining = 100 - n
-		}
-	}
-	if remaining == nil {
-		remaining = obj(d["summary"])[window+"_remaining_percent"]
-	}
-	if window == "weekly" {
-		legacy := obj(d["secondary"])
-		if remaining == nil {
-			if n, ok := number(legacy["used_percent"]); ok {
-				remaining = 100 - n
-			}
-		}
-		if bucket == nil {
-			bucket = legacy
-		}
-	}
-	reset = bucket["resets_at"]
-	if reset == nil || reset == "" || reset == float64(0) {
-		reset = bucket["reset_time"]
-	}
-	return
-}
-
 func (c *Client) Codex(ctx context.Context, s Session) (Data, error) {
 	ctx, cancel := c.deadline(ctx)
 	defer cancel()

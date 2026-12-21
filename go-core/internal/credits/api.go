@@ -177,14 +177,10 @@ func savedPage(b Binding, dir string, now time.Time) Data {
 	return r
 }
 
-// APIBalances reads configuration and the optional imported OpenAI reading.
-// Sessions are indexed by provider, each bound to its configured profile.
-func (c *Client) APIBalances(ctx context.Context, dir string, sessions map[string]Session, force bool) map[string]Data {
-	return c.APIBalancesWithSnapshots(ctx, dir, sessions, force, nil)
-}
-
-// APIBalancesWithSnapshots accepts quota records only for providers without
-// an explicit session source. Imported readings and binding checks come first.
+// APIBalancesWithSnapshots reads configuration and the optional imported
+// OpenAI reading. Sessions are indexed by provider, each bound to its
+// configured profile. It accepts quota records only for providers without an
+// explicit session source; imported readings and binding checks come first.
 func (c *Client) APIBalancesWithSnapshots(ctx context.Context, dir string, sessions map[string]Session, force bool, snapshots map[string]Data) map[string]Data {
 	if dir == "" {
 		root := os.Getenv("XDG_CONFIG_HOME")

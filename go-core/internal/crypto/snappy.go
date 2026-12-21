@@ -5,9 +5,6 @@ package crypto
 import (
 	"encoding/binary"
 	"errors"
-	"hash/crc32"
-	"io"
-	"math/bits"
 )
 
 const MaxBlockSize = 16 << 20
@@ -84,66 +81,4 @@ func SnappyBlock(src []byte) ([]byte, error) {
 		return nil, ErrSnappy
 	}
 	return out, nil
-}
-
-var crcTable = crc32.MakeTable(crc32.Castagnoli)
-
-func maskedCRC(b []byte, mozilla bool) uint32 {
-	crc := crc32.Checksum(b, crcTable)
-	if mozilla {
-		crc = ^crc
-	}
-	return bits.RotateLeft32(crc, 17) + 0xa282ead8
-}
-
-// SnappyFramed verifies each data frame before writing its payload.
-func SnappyFramed(r io.Reader, w io.Writer, mozilla bool) error {
-	var h [4]byte
-	for first := true; ; first = false {
-		_, e := io.ReadFull(r, h[:])
-		if !first && e == io.EOF {
-			return nil
-		}
-		if e != nil {
-			return ErrSnappy
-		}
-		n := binary.LittleEndian.Uint32(h[:]) >> 8
-		if first && (h[0] != 255 || n != 6) {
-			return ErrSnappy
-		}
-		if !first && h[0] >= 128 && h[0] < 255 {
-			if _, e = io.CopyN(io.Discard, r, int64(n)); e != nil {
-				return ErrSnappy
-			}
-			continue
-		}
-		b := make([]byte, n)
-		if _, e = io.ReadFull(r, b); e != nil {
-			return ErrSnappy
-		}
-		if first {
-			if string(b) != "sNaPpY" {
-				return ErrSnappy
-			}
-			continue
-		}
-		if h[0] > 1 || n < 4 {
-			return ErrSnappy
-		}
-		data := b[4:]
-		if h[0] == 0 {
-			data, e = SnappyBlock(data)
-			if e != nil {
-				return e
-			}
-		}
-		if maskedCRC(data, mozilla) != binary.LittleEndian.Uint32(b) {
-			return ErrSnappy
-		}
-		if written, e := w.Write(data); e != nil {
-			return e
-		} else if written != len(data) {
-			return io.ErrShortWrite
-		}
-	}
 }

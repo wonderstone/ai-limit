@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/wonderstone/ai-limit/go-core/internal/model"
 )
 
 type transportFunc func(*http.Request) (*http.Response, error)
@@ -275,16 +277,16 @@ func TestConfiguredImportedPage(t *testing.T) {
 	put("api-credit-profiles", `{"openai":{"profile":"P","organization_id":"org"},"google":{"reuse_platform_session":true},"claude":{"organization_id":"invalid/"}}`)
 	page := `{"reading":{"format":"ai-limit.page/v1","source":"https://platform.openai.com/settings/organization/billing/overview","provider":"openai","observed_at":"2024-12-31T23:55:00Z","currency":"USD","account":"test","total":42},"binding":["P","org",null]}`
 	put("page-openai", page)
-	r := c.APIBalances(t.Context(), dir, nil, false)
+	r := c.APIBalancesWithSnapshots(t.Context(), dir, nil, false, nil)
 	if r["openai"]["total"] != 42.0 || r["openai"]["status"] != "stale" || r["claude"]["error_code"] != "organization_id_invalid" || r["google"]["error_code"] != "binding_required" {
 		t.Fatal(r)
 	}
 	put("page-openai", strings.Replace(page, `"org"`, `"X"`, 1))
-	if c.APIBalances(t.Context(), dir, nil, false)["openai"]["error_code"] != "account_mismatch" {
+	if c.APIBalancesWithSnapshots(t.Context(), dir, nil, false, nil)["openai"]["error_code"] != "account_mismatch" {
 		t.Fatal("cross-account page")
 	}
 	put("api-credit-profiles", strings.Repeat(" ", 16385))
-	for _, x := range c.APIBalances(t.Context(), dir, nil, false) {
+	for _, x := range c.APIBalancesWithSnapshots(t.Context(), dir, nil, false, nil) {
 		if x["error_code"] != "profile_config_too_large" {
 			t.Fatal(x)
 		}
@@ -348,28 +350,11 @@ func TestClaudeNormalization(t *testing.T) {
 		t.Fatal(d)
 	}
 	d["status"] = "ok"
-	if x := ClaudeLegacy(d, now); x["remaining_percent"] != 60 || x["granted"] != 20.0 {
+	if x := model.LegacyCredit(d, now); x["remaining_percent"] != 60.0 || x["granted"] != 20.0 {
 		t.Fatal(x)
 	}
 	if _, code = normalizeClaude(Data{"org_id": "org", "org_name": "different"}, b); code != "account_mismatch" {
 		t.Fatal(code)
-	}
-}
-
-func TestClaudeLimits(t *testing.T) {
-	data := Data{"limits": []Data{{"kind": "weekly_scoped", "scope": Data{"model": Data{"id": "fable"}}, "percent": "20.5", "is_active": true}, {"kind": "other"}}}
-	limits := ClaudeWeeklyModelLimits(data)
-	if len(limits) != 1 || limits[0]["remaining_percent"] != 80 {
-		t.Fatal(limits)
-	}
-	promo := Data{"limit_dollars": 250, "remaining_dollars": 75, "resets_at": iso(fixtureTime)}
-	data["iguana_necktie"] = promo
-	if d := ClaudeCloudSessionCredits(data, fixtureTime); d["remaining"] != 0.0 || d["reported_remaining"] != 75.0 || d["expired"] != true {
-		t.Fatal(d)
-	}
-	promo["locked_reason"] = "locked"
-	if d := ClaudeCloudSessionCredits(data, fixtureTime); d["remaining"] != nil || d["spendable"] != false {
-		t.Fatal(d)
 	}
 }
 

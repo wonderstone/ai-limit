@@ -75,13 +75,6 @@ func Bind[S any](name string, fetch func(context.Context, S) (model.Object, erro
 	return Adapt(name, func(ctx context.Context, _ Options) (model.Object, error) { return fetch(ctx, session) })
 }
 
-// BindCredits adapts a bound APIBalances method. A fresh HTTP request only
-// bypasses the aggregate cache, never the collector's own retry interval.
-func BindCredits[S any](fetch func(context.Context, string, map[string]S, bool) model.Records, dir string, sessions map[string]S) CreditsCollector {
-	sessions = maps.Clone(sessions)
-	return CreditsFunc(func(ctx context.Context) (model.Records, error) { return fetch(ctx, dir, sessions, false), nil })
-}
-
 // BindFlow preserves the collector's original observation clock on cache hits.
 func BindFlow[S any](fetch func(context.Context, []S, string, bool) (time.Time, model.Object, error), sessions []S, preferred string) ProviderCollector {
 	sessions = slices.Clone(sessions)

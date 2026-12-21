@@ -3,79 +3,12 @@ package credits
 import (
 	"math"
 	"strings"
-	"time"
 )
 
-func ClaudeWeeklyModelLimits(d Data) []Data {
-	out := []Data{}
-	for _, v := range list(d["limits"]) {
-		x := obj(v)
-		if x["kind"] != "weekly_scoped" {
-			continue
-		}
-		m := obj(obj(x["scope"])["model"])
-		name := str(m["display_name"])
-		if name == "" {
-			name = str(m["id"])
-		}
-		if name == "" || number(x["percent"]) == nil {
-			continue
-		}
-		used := int(max(0, min(100, math.RoundToEven(num(x["percent"])))))
-		out = append(out, Data{
-			"model":             name,
-			"window":            "weekly",
-			"used_percent":      used,
-			"remaining_percent": 100 - used,
-			"reset_time":        x["resets_at"],
-			"severity":          x["severity"],
-			"is_active":         x["is_active"] == true,
-		})
-	}
-	return out
-}
-
-func ClaudeCloudSessionCredits(d Data, now time.Time) Data {
-	if d["iguana_necktie"] == nil {
-		return nil
-	}
-	x := obj(d["iguana_necktie"])
-	amount := func(v any) any {
-		if _, ok := v.(string); ok {
-			return nil
-		}
-		return nonneg(v)
-	}
-	limit, remaining := amount(x["limit_dollars"]), amount(x["remaining_dollars"])
-	if limit != nil && num(remaining) > num(limit) {
-		remaining = nil
-	}
-	end := x["resets_at"]
-	t := instant(end)
-	if t.IsZero() {
-		end = nil
-	}
-	expired := end != nil && !t.After(now)
-	lock, _ := x["locked_reason"].(string)
-	reported := remaining
-	if lock != "" {
-		remaining = nil
-	} else if expired && remaining != nil {
-		remaining = 0.0
-	}
-	return Data{
-		"remaining":          remaining,
-		"reported_remaining": reported,
-		"limit":              limit,
-		"used":               amount(x["used_dollars"]),
-		"expires_at":         end,
-		"expired":            expired,
-		"locked_reason":      value(lock),
-		"spendable":          limit != nil && num(remaining) > 0,
-		"amount_unit":        "dollars",
-		"source_field":       "iguana_necktie",
-	}
-}
+// Claude subscription weekly-model limits, cloud session credits and the
+// legacy credit view are produced on the live path by engine.Normalize,
+// engine.cloudCredits and model.LegacyCredit; this file only normalizes the
+// platform billing payload for an api-credit binding.
 
 func restrictions(v any) any {
 	if a := list(v); a != nil {
@@ -148,49 +81,4 @@ func normalizeClaude(d Data, b Binding) (Data, string) {
 		}
 	}
 	return r, ""
-}
-
-func ClaudeLegacy(r Data, now time.Time) Data {
-	if r["status"] != "ok" && r["status"] != "stale" {
-		return nil
-	}
-	grants := list(r["grants"])
-	if grants == nil {
-		grants = []any{}
-	}
-	total := 0.0
-	known := len(grants) > 0
-	exp := ""
-	for _, v := range grants {
-		g := obj(v)
-		total += num(g["granted"])
-		known = known && number(g["granted"]) != nil
-		if t := str(g["expires_at"]); t != "" && (exp == "" || t < exp) {
-			exp = t
-		}
-	}
-	org := obj(r["organization_identity"])
-	bal := number(r["total"])
-	var granted, pct any
-	if known {
-		granted = total
-		if total > 0 && bal != nil {
-			pct = int(max(0, min(100, math.RoundToEven(num(bal)/total*100))))
-		}
-	}
-	return Data{
-		"org_id":                org["id"],
-		"org_name":              org["name"],
-		"currency":              r["currency"],
-		"balance":               bal,
-		"granted":               granted,
-		"remaining_percent":     pct,
-		"expires_at":            value(exp),
-		"tranches":              grants,
-		"next_expiring_tranche": NextExpiringTranche(grants, now),
-		"auto_reload":           nil,
-		"source":                r["source"],
-		"observed_at":           r["observed_at"],
-		"status":                r["status"],
-	}
 }

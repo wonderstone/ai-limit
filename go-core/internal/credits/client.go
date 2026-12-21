@@ -54,15 +54,6 @@ func (c *Client) deadline(ctx context.Context, d time.Duration) (context.Context
 	return context.WithTimeout(ctx, d)
 }
 
-func (c *Client) ClearCache() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.cache = nil
-	c.order = nil
-	c.flow = flowSnapshot{}
-	c.balances = nil
-}
-
 func obj(v any) Data { d, _ := v.(Data); return d }
 
 func list(v any) []any {

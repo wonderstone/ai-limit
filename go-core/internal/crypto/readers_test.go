@@ -38,29 +38,6 @@ func TestSnappyRejectsCorruption(t *testing.T) {
 		}
 	}
 }
-func TestSnappyFramed(t *testing.T) {
-	for _, mozilla := range []bool{true, false} {
-		plain := []byte("abc")
-		in := []byte("\xff\x06\x00\x00sNaPpY\xfe\x01\x00\x00-")
-		for _, kind := range []byte{0, 1} {
-			raw := plain
-			if kind == 0 {
-				raw = append([]byte{3, 8}, plain...)
-			}
-			in = append(in, kind, byte(len(raw)+4), 0, 0)
-			in = le.AppendUint32(in, maskedCRC(plain, mozilla))
-			in = append(in, raw...)
-		}
-		var out bytes.Buffer
-		if e := SnappyFramed(bytes.NewReader(in), &out, mozilla); e != nil || out.String() != "abcabc" {
-			t.Fatal(e)
-		}
-		in[len(in)-1] ^= 1
-		if e := SnappyFramed(bytes.NewReader(in), &out, mozilla); e == nil {
-			t.Fatal("CRC ignored")
-		}
-	}
-}
 func internalKey(s string, seq uint64, live byte) []byte {
 	return le.AppendUint64([]byte(s), seq<<8|uint64(live))
 }
@@ -99,15 +76,11 @@ func tableData() []byte {
 	return append(body, le.AppendUint64(footer, 0xdb4775248b80fb57)...)
 }
 func TestTableFilteredAndCompressed(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "000007.ldb")
 	b := tableData()
-	if e := os.WriteFile(path, b, 0600); e != nil {
-		t.Fatal(e)
-	}
 	var got []Record
-	damage, e := ReadFile(t.Context(), path, [][]byte{[]byte("k")}, func(r Record) error { got = append(got, r); return nil })
-	if e != nil || len(damage) > 0 || len(got) != 3 || got[0].Sequence != 9 || got[0].State != Deleted || !got[1].Compressed || got[1].Offset != got[0].Offset || string(got[1].Value) != "old" || got[2].Compressed || got[2].Sequence != 2 {
-		t.Fatal(got, damage, e)
+	e := ReadTable(t.Context(), bytes.NewReader(b), int64(len(b)), [][]byte{[]byte("k")}, func(r Record) error { got = append(got, r); return nil })
+	if e != nil || len(got) != 3 || got[0].Sequence != 9 || got[0].State != Deleted || !got[1].Compressed || got[1].Offset != got[0].Offset || string(got[1].Value) != "old" || got[2].Compressed || got[2].Sequence != 2 {
+		t.Fatal(got, e)
 	}
 	// A malformed noncandidate block must not be decompressed.
 	b[0] = 99

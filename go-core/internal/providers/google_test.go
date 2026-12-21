@@ -149,10 +149,10 @@ const agyTestDisabled = "Disabled: You have hit your weekly limit, the 5-hour li
 
 func TestGoogleAntigravityScreen(t *testing.T) {
 	now := time.Unix(1800000000, 0)
-	if d, err := ParseAntigravityUsage(agyTestScreen, now); err != nil || agyComplete(d) {
+	if d, err := parseAgyScreen(cleanAgy(agyTestScreen), now); err != nil || agyComplete(d) {
 		t.Fatal("partial screen treated as complete")
 	}
-	d, err := ParseAntigravityUsage("\x1b[H"+agyTestScreen+"\r"+agyTestDisabled+"\x1b[0m", now)
+	d, err := parseAgyScreen(cleanAgy("\x1b[H"+agyTestScreen+"\r"+agyTestDisabled+"\x1b[0m"), now)
 	if err != nil || !agyComplete(d) {
 		t.Fatalf("complete screen rejected %v", err)
 	}
@@ -169,7 +169,7 @@ func TestGoogleAntigravityCache(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Unix(1800000000, 0)
 	c := &Client{Now: func() time.Time { return now }}
-	d, _ := ParseAntigravityUsage(agyTestScreen+agyTestDisabled, now)
+	d, _ := parseAgyScreen(cleanAgy(agyTestScreen+agyTestDisabled), now)
 	c.saveGoogleCache(dir, agyCache, d)
 	now = now.Add(300 * time.Second)
 	got, err := c.Antigravity(t.Context(), Session{CacheDir: dir})
@@ -312,16 +312,20 @@ func TestGeminiCancelled(t *testing.T) {
 	}
 }
 
-func TestGoogleAntigravityOrigin(t *testing.T) {
-	c := googleTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" || r.URL.String() != "http://127.0.0.1:2424/json/list" || r.Header.Get("x-codeium-csrf-token") != "" {
-			t.Fatal("unexpected metadata request")
+// agyOrigin guards the live sidecar path (agySidecar). These cases were
+// previously covered through the retired AntigravityOrigin discovery helper.
+func TestGoogleAntigravityOriginFilter(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://example.org:443/sidecars":             "",
+		"http://127.0.0.1:9090":                        "",
+		"https://user@127.0.0.1:9090":                  "",
+		"https://127.0.0.1:0":                          "",
+		"https://127.0.0.1:8989/app":                   "https://127.0.0.1:8989",
+		"https://localhost:9090/sidecars?token=secret": "https://127.0.0.1:9090",
+	} {
+		if got := agyOrigin(raw); got != want {
+			t.Errorf("agyOrigin(%q) = %q, want %q", raw, got, want)
 		}
-		io.WriteString(w, `[{"url":"https://example.org:443/sidecars"},{"url":"https://127.0.0.1:8989/app"},{"url":"https://localhost:9090/sidecars?token=secret"}]`)
-	})
-	origin, err := c.AntigravityOrigin(t.Context(), 2424)
-	if err != nil || origin != "https://127.0.0.1:9090" {
-		t.Fatalf("sidecar selection %q %v", origin, err)
 	}
 }
 

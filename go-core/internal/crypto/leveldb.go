@@ -8,8 +8,6 @@ import (
 	"errors"
 	"io"
 	"math"
-	"os"
-	"path/filepath"
 	"slices"
 )
 
@@ -218,32 +216,6 @@ func ReadTable(ctx context.Context, r io.ReaderAt, size int64, targets [][]byte,
 			return visit(Record{Key: user, Value: v, State: state, Sequence: tag >> 8, Offset: int64(h.offset) + pos, Compressed: compressed})
 		})
 	})
-}
-
-// ReadFile dispatches on a single data file. Log damage is reported separately
-// so callers can distinguish recoverable scans from complete snapshots.
-func ReadFile(ctx context.Context, path string, targets [][]byte, visit Visit) ([]Damage, error) {
-	f, e := os.Open(path)
-	if e != nil {
-		return nil, errors.New("leveldb file unavailable")
-	}
-	defer f.Close()
-	stat, e := f.Stat()
-	if e != nil || !stat.Mode().IsRegular() {
-		return nil, ErrLevelDB
-	}
-	switch filepath.Ext(path) {
-	case ".ldb", ".sst":
-		return nil, ReadTable(ctx, f, stat.Size(), targets, visit)
-	case ".log":
-		return ReadLog(ctx, f, func(rec Record) error {
-			if targets != nil && !slices.ContainsFunc(targets, func(k []byte) bool { return bytes.Equal(k, rec.Key) }) {
-				return nil
-			}
-			return visit(rec)
-		})
-	}
-	return nil, ErrLevelDB
 }
 
 func readBatches(ctx context.Context, r io.Reader, damage *[]Damage, fn func(int64, []byte) error) error {
