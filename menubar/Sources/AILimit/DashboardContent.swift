@@ -35,6 +35,7 @@ struct DashboardContent {
         var ring = false
         var percent: Double? = nil
         var detail: String? = nil
+        var compactDetail: String? = nil
         var freshness = false
         var urgency: String? = nil
         var isExpiry = false
@@ -355,7 +356,8 @@ private struct DashboardReadings {
         let credits = reading.object("credits")
         let tranche = credits.object("next_expiring_tranche")
         let expiry = tranche.isEmpty ? reading.object("next_expiring_tranche") : tranche
-        if let expiring = expiringRow(labels("Expiring credits", "即将到期积分"), expiry, color: 0x93c5fd) {
+        if let expiring = expiringRow(labels("Expiring credits", "即将到期积分"), expiry,
+                                      color: 0x93c5fd, dayOnly: true) {
             rows.append(expiring)
         }
         if credits.flag("unlimited") || credits.flag("has_credits") || credits.number("balance") != nil || !expiry.isEmpty {
@@ -402,23 +404,51 @@ private struct DashboardReadings {
 
     func credit(_ reading: Record, color: UInt32, showExpiry: Bool) -> [Row] {
         let currency = reading.text("currency")
+        let tranche = reading.object("next_expiring_tranche")
+        let isUrgent = ["red", "yellow"].contains(tranche.text("urgency"))
+        let promo = reading.number("promotional_balance")
+        let purchased = reading.number("purchased_balance")
+        let activePromo = ReadingPresentation.activeGrants(reading.list("grants"))
+        let activePurchased = ReadingPresentation.activeGrants(reading.list("purchased_grants"))
+        let promoPartial = activePromo.count > 1
+            || (activePromo.count == 1 && promo != nil && (activePromo[0].number("remaining") ?? 0) + 0.01 < promo!)
+        let purchasedPartial = activePurchased.count > 1
+            || (activePurchased.count == 1 && purchased != nil && (activePurchased[0].number("remaining") ?? 0) + 0.01 < purchased!)
+
+        let promoFallback: JSONValue? = {
+            guard activePromo.isEmpty, let promo, promo > 0 else { return nil }
+            let hasPurchased = (purchased ?? 0) > 0
+            if hasPurchased && activePurchased.isEmpty { return nil }
+            if let remaining = tranche.number("remaining"), remaining + 0.01 < promo { return nil }
+            return tranche.value("expires_at") ?? reading.value("next_expiry")
+        }()
+        let promoDate = promoPartial ? nil : labels.day(activePromo.first?.value("expires_at") ?? promoFallback)
+        let purchasedDate = purchasedPartial ? nil : labels.day(activePurchased.first?.value("expires_at"))
+
+        let isTotalOnly = reading.flag("page_snapshot")
+            || (reading.number("total") != nil && promo == nil && purchased == nil)
+        let trancheRemaining = tranche.number("remaining") ?? 0
+        let hasUnshownTranche = trancheRemaining > 0
+            && tranche.value("expires_at") != nil
+            && promoDate == nil && purchasedDate == nil && !isTotalOnly
+        let shouldShowExpiring = showExpiry || isUrgent || promoPartial || purchasedPartial || hasUnshownTranche
+
         var rows: [Row] = []
-        if showExpiry || ["red", "yellow"].contains(reading.object("next_expiring_tranche").text("urgency")) {
-            if let expiring = expiringRow(labels("Expiring next", "即将到期"), reading.object("next_expiring_tranche"),
-                                          color: color, currency: currency) {
+        if shouldShowExpiring {
+            if let expiring = expiringRow(labels("Expiring next", "即将到期"), tranche,
+                                          color: color, currency: currency, dayOnly: true) {
                 rows.append(expiring)
             }
         }
-        if reading.flag("page_snapshot") || (reading.number("total") != nil
-                                              && reading.number("promotional_balance") == nil
-                                              && reading.number("purchased_balance") == nil) {
+        if isTotalOnly {
             let title = reading.flag("page_snapshot") ? labels("Website balance", "官网总余额") : labels("Balance", "余额")
+            let totalExpiry = labels.day(reading.value("next_expiry") ?? tranche.value("expires_at"))
             rows.append(amount(title, reading.number("total"), currency: currency, color: color,
-                               detail: labels.date(reading.value("next_expiry"))))
+                               detail: totalExpiry))
         } else {
             rows += [
-                amount(labels("Promotional", "赠送余额"), reading.number("promotional_balance"), currency: currency, color: color),
-                amount(labels("Purchased", "购买余额"), reading.number("purchased_balance"), currency: currency, color: color),
+                amount(labels("Promotional", "赠送余额"), promo, currency: currency, color: color, detail: promoDate),
+                amount(labels("Purchased", "购买余额"), purchased, currency: currency, color: color, detail: purchasedDate),
             ]
         }
         let observed = labels.date(reading.value("observed_at"))
@@ -460,9 +490,10 @@ private struct DashboardReadings {
 
     private func meteredBalance(_ reading: Record, title: String, balance: String, color: UInt32) -> Row {
         let total = reading.number(balance)
-        let detail = labels.date(reading.value("reset_at") ?? reading.value("reset_time"))
+        let reset = reading.value("reset_at") ?? reading.value("reset_time")
         return Row(title: title, value: total.map(formatPoints) ?? "—",
-                   color: total == nil ? 0x71717a : color, detail: detail)
+                   color: total == nil ? 0x71717a : color,
+                   detail: labels.date(reset), compactDetail: labels.compactDate(reset))
     }
 
     func amount(_ title: String, _ value: Double?, currency: String?, color: UInt32, detail: String? = nil) -> Row {
@@ -470,11 +501,14 @@ private struct DashboardReadings {
             color: value == nil ? 0x71717a : color, detail: detail)
     }
 
-    private func expiringRow(_ title: String, _ tranche: Record, color: UInt32, currency: String? = nil) -> Row? {
+    private func expiringRow(_ title: String, _ tranche: Record, color: UInt32,
+                             currency: String? = nil, dayOnly: Bool = false) -> Row? {
         guard let remaining = tranche.number("remaining"), remaining > 0 else { return nil }
         let urgency = tranche.text("urgency")
+        let detail = dayOnly ? labels.day(tranche["expires_at"]) : labels.date(tranche["expires_at"])
+        let compact = dayOnly ? nil : labels.compactDate(tranche["expires_at"])
         return Row(title: title, value: currency.map { formatAmount(remaining, currency: $0) } ?? formatPoints(remaining),
-                   color: expiryColor(urgency, normal: color), detail: labels.date(tranche["expires_at"]),
+                   color: expiryColor(urgency, normal: color), detail: detail, compactDetail: compact,
                    urgency: urgency, isExpiry: true)
     }
 
@@ -506,6 +540,7 @@ private struct DashboardReadings {
     private func gauge(_ title: String, percent: Double?, reset: JSONValue?) -> Row {
         let valid = percent.flatMap { (0...100).contains($0) ? $0 : nil }
         return Row(title: title, value: valid.map { "\(labels.number($0))%" } ?? "—",
-                   color: Row.riskColor(valid), ring: true, percent: valid, detail: labels.date(reset))
+                   color: Row.riskColor(valid), ring: true, percent: valid,
+                   detail: labels.date(reset), compactDetail: labels.compactDate(reset))
     }
 }

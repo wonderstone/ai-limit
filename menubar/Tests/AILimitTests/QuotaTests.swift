@@ -63,3 +63,67 @@ import Testing
     preferences.set(.gemini, visible: true)
     #expect(Preferences(defaults: defaults, home: home).includes(.gemini))
 }
+
+@Test func detailPresentationIncludesGrantExpiriesAndMultiBatchBreakdowns() throws {
+    let quota = try JSONDecoder().decode(Quota.self, from: Data("""
+    {
+      "providers": {
+        "codex": {
+          "available": true, "7d_left": 46,
+          "credits": {
+            "has_credits": true, "balance": "26268.3",
+            "batches": [
+              {"remaining": 23643.3, "expires_at": "2027-01-20T00:00:00Z", "grant_type": "promotional_credit"},
+              {"remaining": 2625, "expires_at": "2027-09-14T21:41:57Z", "grant_type": "auto_recharge_credit"}
+            ],
+            "next_expiring_tranche": {"remaining": 23643.3, "expires_at": "2027-01-20T00:00:00Z"}
+          }
+        },
+        "runninghub": {
+          "available": true, "remain_points": 12551.98, "remain_money": 4.35, "currency": "USD",
+          "point_batches": [
+            {"remaining": 300, "expires_at": "2027-01-09T14:28:00Z", "source": "会员加赠"},
+            {"remaining": 1195.4, "expires_at": "2027-04-17T22:31:32Z", "source": "旧付费RH币折算"}
+          ]
+        }
+      },
+      "api_credits": {
+        "providers": {
+          "claude": {
+            "currency": "USD", "total": 140.95, "promotional_balance": 140.94, "purchased_balance": 0,
+            "grants": [{"remaining": 140.94, "expires_at": "2027-01-11T00:00:00Z", "spendable": true, "expired": false}],
+            "next_expiring_tranche": {"remaining": 140.94, "expires_at": "2027-01-11T00:00:00Z"}
+          },
+          "google": {
+            "currency": "NZD", "promotional_balance": 207.95,
+            "grants": [
+              {"remaining": 0, "expires_at": "2027-04-07T04:39:41+00:00", "spendable": false, "expired": false},
+              {"remaining": 29.95, "expires_at": "2027-11-22T11:37:16+00:00", "name": "Cloud grant A", "spendable": true},
+              {"remaining": 178, "expires_at": "2027-11-25T19:29:59+00:00", "name": "Cloud grant B", "spendable": true}
+            ],
+            "next_expiring_tranche": {"remaining": 29.95, "expires_at": "2027-11-22T11:37:16+00:00"}
+          }
+        }
+      }
+    }
+    """.utf8))
+
+    let labels = Labels(language: "zh")
+    let view = ReadingPresentation(labels: labels, period: "7d")
+
+    let codexLines = view.provider(.codex, try #require(quota.providers["codex"]))
+    #expect(codexLines.contains { $0.label == "赠金批次" && $0.detail == labels.day(.string("2027-01-20T00:00:00Z")) })
+    #expect(codexLines.contains { $0.label == "购金批次" && $0.detail == labels.day(.string("2027-09-14T21:41:57Z")) })
+    #expect(codexLines.contains { $0.label == "即将到期" && $0.detail == labels.day(.string("2027-01-20T00:00:00Z")) })
+
+    let rhLines = view.provider(.runninghub, try #require(quota.providers["runninghub"]))
+    #expect(rhLines.contains { $0.label == "会员加赠" && $0.detail == labels.day(.string("2027-01-09T14:28:00Z")) })
+    #expect(rhLines.contains { $0.label == "旧付费RH币折算" && $0.detail == labels.day(.string("2027-04-17T22:31:32Z")) })
+
+    let claudeLines = view.credit(try #require(quota.apiCredits.providers["claude"]))
+    #expect(claudeLines.contains { $0.label == "赠金" && $0.detail == labels.day(.string("2027-01-11T00:00:00Z")) })
+
+    let googleLines = view.credit(try #require(quota.apiCredits.providers["google"]))
+    #expect(googleLines.contains { $0.label == "Cloud grant A" && $0.detail == labels.day(.string("2027-11-22T11:37:16+00:00")) })
+    #expect(googleLines.contains { $0.label == "Cloud grant B" && $0.detail == labels.day(.string("2027-11-25T19:29:59+00:00")) })
+}

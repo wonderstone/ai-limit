@@ -353,6 +353,11 @@ private final class DashboardCanvas: DashboardBox {
             let font = name.font ?? .systemFont(ofSize: 10)
             if ((row.title + suffix) as NSString).size(withAttributes: [.font: font]).width <= labelWidth - 4 {
                 name.stringValue += suffix
+            } else if let compact = row.compactDetail {
+                let short = row.ring ? " ↻ \(compact)" : " · \(compact)"
+                if ((row.title + short) as NSString).size(withAttributes: [.font: font]).width <= labelWidth - 4 {
+                    name.stringValue += short
+                }
             }
             name.toolTip = row.title + suffix
         }

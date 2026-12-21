@@ -29,6 +29,25 @@ struct Labels {
         ) ?? value?.string
     }
 
+    func day(_ value: JSONValue?) -> String? {
+        guard let date = value?.date else { return value?.string }
+        return Self.format(date, "yyyy-MM-dd")
+    }
+
+    func compactDate(_ value: JSONValue?) -> String? {
+        guard let date = value?.date else { return nil }
+        return Self.format(date, "MM/dd HH:mm")
+    }
+
+    private static func format(_ date: Date, _ pattern: String) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = pattern
+        return formatter.string(from: date)
+    }
+
     private var locale: Locale {
         language == "zh" ? Locale(identifier: "zh_CN") : Locale(identifier: "en_US")
     }
@@ -42,6 +61,21 @@ struct ReadingPresentation {
     static func visibleBalances(_ balances: [Record]) -> [Record] {
         let funded = balances.filter { ($0.number("total_balance") ?? 0) != 0 }
         return funded.isEmpty ? Array(balances.prefix(1)) : funded
+    }
+
+    /// Active non-expired, spendable credit grants with positive remaining balance, earliest expiry first.
+    static func activeGrants(_ grants: [Record]) -> [Record] {
+        grants.filter { item in
+            !item.flag("expired")
+                && item["spendable"]?.boolean != false
+                && (item.number("remaining") ?? 0) > 0
+        }.sorted { lhs, rhs in
+            switch (lhs.value("expires_at")?.date, rhs.value("expires_at")?.date) {
+            case let (l?, r?): l < r
+            case (_?, nil): true
+            default: false
+            }
+        }
     }
 
     func isStale(_ reading: Record) -> Bool {
@@ -104,6 +138,19 @@ struct ReadingPresentation {
                 } else if credits.flag("has_credits") || credits.number("balance") != nil {
                     rows.append(count(title, credits.number("balance")))
                 }
+                let batches = Self.activeGrants(credits.list("batches"))
+                if batches.count > 1 {
+                    rows += batches.compactMap { batch in
+                        guard let rem = batch.number("remaining") else { return nil }
+                        let kind = batch.text("grant_type") == "promotional_credit"
+                            ? labels("Promo batch", "赠金批次")
+                            : batch.text("grant_type") == "auto_recharge_credit"
+                            ? labels("Purchased batch", "购金批次")
+                            : labels("Credit batch", "积分批次")
+                        return QuotaLine(label: kind, value: labels.number(rem, places: rem.rounded() == rem ? 0 : 2),
+                                         detail: labels.day(batch["expires_at"]))
+                    }
+                }
                 let reset = reading.object("rate_limit_reset_credits")
                 rows.append(count(labels("Rate-limit reset credits", "额度重置积分"), reset.number("available_count")))
             }
@@ -155,6 +202,15 @@ struct ReadingPresentation {
                 amount(totalName, reading.number("remain_money"), reading.text("currency")),
                 count(labels("Active tasks", "运行任务"), reading.number("current_task_counts")),
             ]
+            let batches = Self.activeGrants(reading.list("point_batches"))
+            if batches.count > 1 {
+                rows += batches.compactMap { batch in
+                    guard let rem = batch.number("remaining") else { return nil }
+                    return QuotaLine(label: batch.text("source") ?? labels("Points batch", "积分批次"),
+                                     value: labels.number(rem, places: rem.rounded() == rem ? 0 : 2),
+                                     detail: labels.day(batch["expires_at"]))
+                }
+            }
         case .cloudflare:
             rows.append(amount(totalName, reading.number("total_usd"), "USD"))
             rows += reading.list("accounts").map { account in
@@ -178,22 +234,42 @@ struct ReadingPresentation {
                 return line
             }
         }
-        rows.append(tranche(reading.object("next_expiring_tranche"), currency: nil))
+        let topTranche = reading.object("next_expiring_tranche")
+        let effectiveTranche = topTranche.isEmpty ? reading.object("credits").object("next_expiring_tranche") : topTranche
+        rows.append(tranche(effectiveTranche, currency: nil, dayOnly: provider == .codex))
         return rows.compactMap { $0 }
     }
 
     func credit(_ reading: Record) -> [QuotaLine] {
         let currency = reading.text("currency")
+        let activePromo = Self.activeGrants(reading.list("grants"))
+        let activePurchased = Self.activeGrants(reading.list("purchased_grants"))
+        let promoExpiry = activePromo.count == 1 ? activePromo[0].value("expires_at") : nil
+        let purchasedExpiry = activePurchased.count == 1 ? activePurchased[0].value("expires_at") : nil
         var rows: [QuotaLine?] = [
             amount(labels("Balance", "余额"), reading.number("total"), currency),
-            amount(labels("Promotional", "赠金"), reading.number("promotional_balance"), currency),
-            amount(labels("Purchased", "已购"), reading.number("purchased_balance"), currency),
-            tranche(reading.object("next_expiring_tranche"), currency: currency),
+            amount(labels("Promotional", "赠金"), reading.number("promotional_balance"), currency,
+                   date: promoExpiry, dayOnly: true),
+            amount(labels("Purchased", "已购"), reading.number("purchased_balance"), currency,
+                   date: purchasedExpiry, dayOnly: true),
+            tranche(reading.object("next_expiring_tranche"), currency: currency, dayOnly: true),
         ]
-        if let date = labels.date(reading["next_expiry"]) {
+        if activePromo.count > 1 {
+            rows += activePromo.compactMap { grant in
+                amount(grant.text("name") ?? labels("Grant batch", "赠金批次"),
+                       grant.number("remaining"), currency, date: grant["expires_at"], dayOnly: true)
+            }
+        }
+        if activePurchased.count > 1 {
+            rows += activePurchased.compactMap { grant in
+                amount(grant.text("name") ?? labels("Purchased batch", "购金批次"),
+                       grant.number("remaining"), currency, date: grant["expires_at"], dayOnly: true)
+            }
+        }
+        if let date = labels.day(reading["next_expiry"]) {
             rows.append(QuotaLine(label: labels("Next expiry", "下次到期"), value: date))
         }
-        if let date = labels.date(reading["next_grant_at"]) {
+        if let date = labels.day(reading["next_grant_at"]) {
             rows.append(QuotaLine(label: labels("Next grant", "下次发放"), value: date))
         }
         if let org = reading.object("organization_identity").text("name") {
@@ -211,19 +287,22 @@ struct ReadingPresentation {
         }
     }
 
-    private func tranche(_ reading: Record, currency: String?) -> QuotaLine? {
+    private func tranche(_ reading: Record, currency: String?, dayOnly: Bool = false) -> QuotaLine? {
         guard let value = reading.number("remaining") else { return nil }
+        let formattedDate = dayOnly ? labels.day(reading["expires_at"]) : labels.date(reading["expires_at"])
         return QuotaLine(label: labels("Expiring next", "即将到期"),
                          value: currency == nil ? labels.number(value, places: 2) : labels.amount(value, currency),
-                         detail: labels.date(reading["expires_at"]))
+                         detail: formattedDate)
     }
 
     private func count(_ label: String, _ value: Double?, detail: String? = nil, reset: JSONValue? = nil) -> QuotaLine? {
         value.map { QuotaLine(label: label, value: labels.number($0), detail: renewal(reset) ?? detail, reset: reset?.date) }
     }
 
-    private func amount(_ label: String, _ value: Double?, _ currency: String?, date: JSONValue? = nil) -> QuotaLine? {
-        value.map { QuotaLine(label: label, value: labels.amount($0, currency), detail: labels.date(date)) }
+    private func amount(_ label: String, _ value: Double?, _ currency: String?, date: JSONValue? = nil,
+                        dayOnly: Bool = false) -> QuotaLine? {
+        let formattedDate = dayOnly ? labels.day(date) : labels.date(date)
+        return value.map { QuotaLine(label: label, value: labels.amount($0, currency), detail: formattedDate) }
     }
 
     private func percentage(_ label: String, reading: Record) -> QuotaLine? {

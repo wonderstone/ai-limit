@@ -664,6 +664,178 @@ func runningHubExpiryIsVisibleInBalancesAndUrgentAlerts(language: String, scenar
 }
 
 @MainActor
+@Test(arguments: ["zh", "en"])
+func apiCreditExpiriesAndCompactResetTimesRenderVisiblyAcrossProviders(language: String) throws {
+    _ = NSApplication.shared
+    try withFixture { quota, preferences, routing in
+        var preferences = preferences
+        preferences.language = language
+        let labels = preferences.labels
+
+        let claudeExpiry = JSONValue.string("2027-01-11T00:00:00Z")
+        let openAIPromoExpiry = JSONValue.string("2026-12-29T19:26:54+00:00")
+        let openAIPurchasedExpiry = JSONValue.string("2027-04-01T00:00:00+00:00")
+        let googleTrancheExpiry = JSONValue.string("2027-11-22T11:37:16+00:00")
+        let codexExpiry = JSONValue.string("2027-01-20T00:00:00Z")
+        let agReset = JSONValue.string("2026-12-28T14:57:31+13:00")
+
+        var providers = quota.providers
+        providers["google"] = [
+            "buckets": .array([
+                .object(["group_display_name": .string("Gemini Models"), "window": .string("weekly"),
+                         "remaining_percent": .number(64), "reset_time": .string("2026-12-27T10:48:31+13:00")]),
+                .object(["group_display_name": .string("Gemini Models"), "window": .string("5h"),
+                         "remaining_percent": .number(98), "reset_time": .string("2026-12-22T12:53:31+13:00")]),
+                .object(["group_display_name": .string("Claude and GPT models"), "window": .string("weekly"),
+                         "remaining_percent": .number(61), "reset_time": agReset]),
+                .object(["group_display_name": .string("Claude and GPT models"), "window": .string("5h"),
+                         "remaining_percent": .number(100)]),
+            ]),
+        ]
+        providers["codex"] = [
+            "7d_left": .number(46),
+            "7d_reset": .number(1798322319),
+            "credits": .object([
+                "has_credits": .bool(true), "balance": .number(26268.3),
+                "next_expiring_tranche": .object([
+                    "remaining": .number(23643.3), "expires_at": codexExpiry, "urgency": .string("normal"),
+                ]),
+            ]),
+        ]
+        var credits = quota.apiCredits.providers
+        credits["claude"] = [
+            "currency": .string("USD"), "cache_hit": .bool(true),
+            "promotional_balance": .number(140.94), "purchased_balance": .number(0),
+            "grants": .array([.object([
+                "remaining": .number(140.94), "expires_at": claudeExpiry,
+                "spendable": .bool(true), "expired": .bool(false),
+            ])]),
+            "purchased_grants": .array([]),
+            "next_expiring_tranche": .object([
+                "remaining": .number(140.94), "expires_at": claudeExpiry,
+                "overlap_count": .number(1), "urgency": .string("normal"),
+            ]),
+            "observed_at": .string("2026-12-21T19:59:29Z"),
+        ]
+        credits["openai"] = [
+            "currency": .string("USD"), "cache_hit": .bool(true),
+            "promotional_balance": .number(182.01), "purchased_balance": .number(13.92),
+            "grants": .array([.object([
+                "remaining": .number(182.01), "expires_at": openAIPromoExpiry,
+                "spendable": .bool(true), "expired": .bool(false),
+            ])]),
+            "purchased_grants": .array([.object([
+                "remaining": .number(13.92), "expires_at": openAIPurchasedExpiry,
+                "spendable": .bool(true), "expired": .bool(false),
+            ])]),
+            "next_expiring_tranche": .object([
+                "remaining": .number(182.01), "expires_at": openAIPromoExpiry,
+                "overlap_count": .number(2), "urgency": .string("normal"),
+            ]),
+            "observed_at": .string("2026-12-21T19:59:29Z"),
+        ]
+        credits["google"] = [
+            "currency": .string("NZD"), "cache_hit": .bool(true),
+            "promotional_balance": .number(207.95),
+            "grants": .array([
+                .object(["remaining": .number(0), "expires_at": .string("2027-04-07T04:39:41+00:00"),
+                         "spendable": .bool(false), "expired": .bool(false)]),
+                .object(["remaining": .number(29.95), "expires_at": googleTrancheExpiry,
+                         "spendable": .bool(true), "expired": .bool(false)]),
+                .object(["remaining": .number(178), "expires_at": .string("2027-11-25T19:29:59+00:00"),
+                         "spendable": .bool(true), "expired": .bool(false)]),
+            ]),
+            "next_expiring_tranche": .object([
+                "remaining": .number(29.95), "expires_at": googleTrancheExpiry,
+                "overlap_count": .number(2), "urgency": .string("normal"),
+            ]),
+            "observed_at": .string("2026-12-21T19:59:30Z"),
+        ]
+
+        let liveQuota = Quota(providers: providers, apiCredits: .init(providers: credits), generatedAt: nil)
+        let content = DashboardContent(quota: liveQuota, preferences: preferences, routing: routing)
+
+        let surface = DashboardSurface()
+        let scroll = try #require(surface.view as? NSScrollView)
+        scroll.frame = NSRect(origin: .zero, size: DashboardSurface.defaultSize)
+        surface.update(content, labels: labels, version: "v0.4.5 (398)", routing: routing.summary(labels),
+                       status: "上次刷新 09:00:00", actions: [], emptyAction: nil, open: { _ in }) { _ in nil }
+        scroll.layoutSubtreeIfNeeded()
+        let document = try #require(scroll.documentView)
+        #expect(document.frame.height <= DashboardSurface.defaultSize.height)
+
+        @MainActor func fields(in view: NSView) -> [NSTextField] {
+            view.subviews.compactMap { $0 as? NSTextField } + view.subviews.flatMap(fields(in:))
+        }
+        let texts = fields(in: document)
+        let strings = texts.map(\.stringValue)
+
+        let claudeDay = try #require(labels.day(claudeExpiry))
+        let openAIPromoDay = try #require(labels.day(openAIPromoExpiry))
+        let openAIPurchasedDay = try #require(labels.day(openAIPurchasedExpiry))
+        let googleDay = try #require(labels.day(googleTrancheExpiry))
+        let codexDay = try #require(labels.day(codexExpiry))
+        let agCompact = try #require(labels.compactDate(agReset))
+        let agFull = try #require(labels.date(agReset))
+
+        // 1. Claude API & OpenAI API inline expiry dates visibly rendered (0px added, no duplicate normal tranche row)
+        #expect(strings.contains("\(labels("Promotional", "赠送余额")) · \(claudeDay)"))
+        #expect(strings.contains("\(labels("Promotional", "赠送余额")) · \(openAIPromoDay)"))
+        #expect(strings.contains("\(labels("Purchased", "购买余额")) · \(openAIPurchasedDay)"))
+        #expect(content.columns[1][0].sections[1].rows.map(\.title) == [
+            labels("Promotional", "赠送余额"), labels("Purchased", "购买余额"), labels("Last successful read", "最近成功读取"),
+        ])
+        #expect(content.columns[1][1].sections[1].rows.map(\.title) == [
+            labels("Promotional", "赠送余额"), labels("Purchased", "购买余额"),
+            labels("Month spend", "本月消耗"), labels("Last successful read", "最近成功读取"),
+        ])
+
+        // 2. Google AI Studio multi-batch expiring tranche renders with explicit year, spent grants ignored
+        #expect(strings.contains("\(labels("Expiring next", "即将到期")) · \(googleDay)"))
+        #expect(content.columns[0][0].sections[2].rows[1].detail == nil)
+
+        // 3. Codex expiring credits renders with explicit year in BOTH zh and en (no EN drop!)
+        #expect(strings.contains("\(labels("Expiring credits", "即将到期积分")) · \(codexDay)"))
+
+        // 4. Antigravity Claude + GPT Weekly keeps reset time via compact fallback + full tooltip
+        let agField = try #require(texts.first { $0.stringValue.hasPrefix("Claude + GPT · Weekly") })
+        #expect(agField.stringValue.contains("↻ \(agCompact)"))
+        #expect(agField.toolTip?.contains(agFull) == true)
+
+        // 5. Fallback behavior without grants list: single-bucket inline vs ambiguous multi-bucket expiringRow + urgent alert
+        var fallbackCredits = credits
+        fallbackCredits["claude"] = [
+            "currency": .string("USD"),
+            "promotional_balance": .number(100), "purchased_balance": .number(0),
+            "next_expiring_tranche": .object([
+                "remaining": .number(100), "expires_at": claudeExpiry, "urgency": .string("yellow"),
+            ]),
+        ]
+        fallbackCredits["openai"] = [
+            "currency": .string("USD"),
+            "promotional_balance": .number(100), "purchased_balance": .number(20),
+            "next_expiring_tranche": .object([
+                "remaining": .number(100), "expires_at": openAIPromoExpiry, "urgency": .string("normal"),
+            ]),
+        ]
+        let fbContent = DashboardContent(
+            quota: Quota(providers: providers, apiCredits: .init(providers: fallbackCredits), generatedAt: nil),
+            preferences: preferences, routing: routing)
+        let fbClaude = fbContent.columns[1][0].sections[1].rows
+        #expect(fbClaude[0].title == labels("Expiring next", "即将到期"))
+        #expect(fbClaude[0].detail == claudeDay)
+        #expect(fbClaude[1].detail == claudeDay)
+        #expect(fbContent.alerts.contains { $0.title == "CL · \(labels("Expiring next", "即将到期")) · \(claudeDay)" })
+
+        let fbOpenAI = fbContent.columns[1][1].sections[1].rows
+        #expect(fbOpenAI[0].title == labels("Expiring next", "即将到期"))
+        #expect(fbOpenAI[0].detail == openAIPromoDay)
+        #expect(fbOpenAI[1].detail == nil)
+        #expect(fbOpenAI[2].detail == nil)
+    }
+}
+
+@MainActor
 private func snapshot(_ view: NSView, to url: URL) throws {
     let window = NSWindow(contentRect: view.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
     window.appearance = NSAppearance(named: .darkAqua)
