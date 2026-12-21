@@ -1,6 +1,6 @@
 # 此刻
 
-更新：2026-12-21 10:36 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-21 13:56 NZDT（controller）
 
 ## 一句话现状
 
@@ -12,7 +12,7 @@
 
 ## 进行中
 
-- 无
+- #29 补 RoutingSummary 两处 UI 兜底（满血徽章+委派过滤禁派） [menubar/Sources/AILimit/RoutingSummary.swift,menubar/Tests/AILimitTests/DashboardTests.swift,go-core/internal/model/model.go,go-core/internal/providers/client.go]：版本：0.4.3。预期：实测 live state.json：google 无 surplus_percent 时显示「自动主力 · 100%」不吞徽章；顶部委派与卡片委派#N 过滤 dispatch_only 防 Codex 重复；Swift+Go+gate 全绿发 0.4.3。进展：12-21 13:56 已完成 RoutingSummary.swift 修复、单测与 0.4.3 版本递增，Swift 16 测 + ai-limit-gate 全绿，送 Claude 跨厂独立复审。下一步：Claude 复审通过后双机发版 0.4.3，回投 air-antigravity-gj 并结卡。
 
 ## 等你拍板
 
