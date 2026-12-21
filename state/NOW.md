@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-21 19:06 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-22 09:14 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-`#30` 已双机上线（`a258573` / `0.4.4 (397)`，看板 30/30 全部完成）：已完成 `#263` Google Antigravity 双周子桶 0px 零增高 UI 对齐——顶部条显示 `Google/<active_bucket_label>`、`Google` 卡片大标题角标带主桶名（兼容 `idle_full` 与空结余兜底）、`Antigravity` 子标题右侧展示副桶独立节奏，全量浮窗维持 `816 / 850 pt` 单屏零滚动。经 Claude 两轮跨厂独立复审 `PASS | blocking: 0`、`ai-limit-gate` 5/5 + Go 13 包 `-race` + Swift 17 测全绿，Air / Mini 双机 `/health` 均为 `0.4.4 (397) ready` 且 `widget_bridge.healthy = true`（11/11 fresh）。
+`#31` 已双机上线（`29af16d` / `0.4.5 (398)`，看板 31/31 全部完成）：响应主人反馈并完成全厂商 live `/v1/quota` 漏显审计，一次性修复 4 处 UI 漏显/丢弃——① Claude 与 OpenAI API 赠金/购金行内显示 `YYYY-MM-DD` 到期日（单批零增高、多批/部分覆盖或黄红临期自动出 `即将到期` 行，且严格隔离赠金/购金不误归属）；② Google AI Studio 与 Codex 到期日统一带年份 `YYYY-MM-DD`（消除跨年歧义并修复 Codex 英文行 `161.1pt > 159pt` 丢日期）；③ `DashboardView.drawRow` 增加 `MM/dd HH:mm` 紧凑回退（修复 Antigravity `Claude + GPT · Weekly` 中英文 `200.2pt/207.1pt > 185pt` 静默丢重置时间，tooltip 保留完整时间）；④ 明细弹窗补齐单批到期与多批次上限展示。经 Claude 跨厂三轮独立生产复审 `PASS | blocking: 0`（揪出并闭环 `promoFallback` 误归属与时钟单测两处真缺陷）、`ai-limit-gate` 5/5 + Go 13 包 `-race` + Swift 19 测全绿，Air / Mini 双机 `/health` 均为 `0.4.5 (398) ready` 且 `widget_bridge.healthy = true`（11/11 fresh）。
 
 ## 当前目标
 
