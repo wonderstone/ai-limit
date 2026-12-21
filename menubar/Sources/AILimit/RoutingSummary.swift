@@ -80,33 +80,87 @@ struct RoutingSummary {
         let lean = mode(name) == "lean"
         let blocked = mode(name) == "dispatch_only"
         let rank = eligibleDelegates.firstIndex(of: name).map { $0 + 1 }
+        let activeLabel = provider.text("active_bucket_label")
+        let activeIdleFull = activeSubBucket(provider)?.flag("idle_full") ?? false
         var role: String?
         if blocked { role = text("Blocked", "禁派") }
-        else if name == primary { role = isAuto ? text("Auto primary", "自动主力") : text("Primary", "主力") }
-        else if let rank { role = text("Del#\(rank)", "委派#\(rank)") }
+        else if name == primary {
+            if let activeLabel, !activeLabel.isEmpty {
+                role = isAuto ? text("Auto·\(activeLabel)", "自动主力·\(activeLabel)")
+                    : text("Primary·\(activeLabel)", "主力·\(activeLabel)")
+            } else {
+                role = isAuto ? text("Auto primary", "自动主力") : text("Primary", "主力")
+            }
+        } else if let rank { role = text("Del#\(rank)", "委派#\(rank)") }
+        if let activeLabel, !activeLabel.isEmpty, name != primary {
+            role = role.map { "\($0)·\(activeLabel)" } ?? activeLabel
+        }
         if lean {
             let pace = text("Lean", "省用")
             role = role.map { "\($0)·\(pace)" } ?? pace
         }
-        let surplusValue = provider.number("surplus_percent")
-        let amount = surplus(provider, text) ?? provider.number("remaining_percent").map { "\(text.number($0))%" }
+        let surplusValue = activeIdleFull ? nil : provider.number("surplus_percent")
+        let amount = (activeIdleFull ? nil : surplus(provider, text))
+            ?? provider.number("remaining_percent").map { "\(text.number($0))%" }
         guard surplusValue != nil || role != nil else { return nil }
         var parts = [role, amount].compactMap { $0 }
-        if let hours = provider.number("hours_to_reset"), hours >= 0 {
+        if !activeIdleFull, let hours = provider.number("hours_to_reset"), hours >= 0 {
             parts.append("\(text.number(hours, places: hours < 10 ? 1 : 0))h")
         }
         let color: UInt32
         if blocked || (surplusValue.map { $0 <= -15 } ?? false) { color = 0xfca5a5 }
         else if lean || (surplusValue.map { $0 < 0 } ?? false) { color = 0xfbbf24 }
-        else if name == primary || (rank ?? Int.max) <= 2 || (surplusValue.map { $0 >= 5 } ?? false)
+        else if activeIdleFull || name == primary || (rank ?? Int.max) <= 2 || (surplusValue.map { $0 >= 5 } ?? false)
             || provider.text("pace_advice") == "burn_first" {
             color = 0x86efac
         } else { color = 0xa1a1aa }
         return Badge(text: parts.joined(separator: " · "), color: color)
     }
 
+    func secondaryBucketBadge(_ name: String, _ text: Labels) -> Badge? {
+        guard let provider = providers[name],
+              let active = provider.text("active_bucket")?.lowercased(), !active.isEmpty else { return nil }
+        let buckets = provider.object("sub_buckets")
+        guard buckets.count >= 2,
+              buckets.keys.contains(where: { $0.lowercased() == active }),
+              let key = buckets.keys.sorted().first(where: { $0.lowercased() != active }) else { return nil }
+        let bucket = buckets.object(key)
+        guard !bucket.isEmpty else { return nil }
+        let label = bucket.text("label") ?? (key == "claude_gpt" ? "Claude+GPT" : key == "gemini" ? "Gemini" : key)
+        let bucketMode = bucket.text("mode")?.lowercased()
+        let blocked = bucketMode == "dispatch_only"
+        let lean = bucketMode == "lean"
+        let idleFull = bucket.flag("idle_full")
+        var title = label
+        if blocked { title += "·\(text("Blocked", "禁派"))" }
+        else if lean { title += "·\(text("Lean", "省用"))" }
+        let surplusValue = idleFull ? nil : bucket.number("surplus_percent")
+        let amount = (idleFull ? nil : surplus(bucket, text))
+            ?? bucket.number("remaining_percent").map { "\(text.number($0))%" }
+        var parts = [title, amount].compactMap { $0 }
+        if !idleFull, let hours = bucket.number("hours_to_reset"), hours >= 0 {
+            parts.append("\(text.number(hours, places: hours < 10 ? 1 : 0))h")
+        }
+        let color: UInt32
+        if blocked || (surplusValue.map { $0 <= -15 } ?? false) { color = 0xfca5a5 }
+        else if lean || (surplusValue.map { $0 < 0 } ?? false) { color = 0xfbbf24 }
+        else if idleFull || (surplusValue.map { $0 >= 5 } ?? false)
+            || bucket.text("pace_advice") == "burn_first" || bucketMode == "normal" || bucketMode == "burn_more" {
+            color = 0x86efac
+        } else { color = 0xa1a1aa }
+        return Badge(text: parts.joined(separator: " · "), color: color)
+    }
+
+    private func activeSubBucket(_ provider: Record) -> Record? {
+        guard let active = provider.text("active_bucket")?.lowercased(), !active.isEmpty else { return nil }
+        let buckets = provider.object("sub_buckets")
+        guard let key = buckets.keys.first(where: { $0.lowercased() == active }) else { return nil }
+        let bucket = buckets.object(key)
+        return bucket.isEmpty ? nil : bucket
+    }
+
     private func description(_ name: String, _ text: Labels) -> String {
-        let title: String = switch name {
+        let base: String = switch name {
         case "google": "Google"
         case "claude": "Claude"
         case "gemini": "Gemini"
@@ -114,6 +168,11 @@ struct RoutingSummary {
         default: Provider(rawValue: name)?.name ?? name
         }
         let item = providers[name] ?? [:]
+        let title = item.text("active_bucket_label").flatMap { $0.isEmpty ? nil : "\(base)/\($0)" } ?? base
+        if activeSubBucket(item)?.flag("idle_full") == true {
+            if let amount = item.number("remaining_percent") { return "\(title) (\(text.number(amount))%)" }
+            return title
+        }
         if let amount = surplus(item, text) { return "\(title) (\(amount))" }
         if let amount = item.number("remaining_percent") { return "\(title) (\(text.number(amount))%)" }
         return title

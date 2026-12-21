@@ -188,7 +188,8 @@ struct DashboardContent {
 
         let metered = RoutingSummary.Badge(text: labels("Metered", "按量积分"), color: 0xa1a1aa)
         let google = family("Google", mint, badge: routing.dashboardBadge("google", labels), sections: [
-            section(.provider(.google), title: "Antigravity", code: "AG", rows: builder.antigravity),
+            section(.provider(.google), title: "Antigravity", code: "AG",
+                    badge: routing.secondaryBucketBadge("google", labels), rows: builder.antigravity),
             section(.provider(.gemini), title: "Gemini App", code: "GM",
                     badge: routing.dashboardBadge("gemini", labels), rows: builder.gemini),
             credit(.google, labels("AI Studio · API credits", "AI Studio · API 赠金"), 0x86efac, "GG"),

@@ -526,6 +526,143 @@ func runningHubExpiryIsVisibleInBalancesAndUrgentAlerts(language: String, scenar
     #expect(manualAndBlockedNil.summary(zh) == "⚡ 主力 Google (100%) · 禁派 Codex (0%)")
 }
 
+@Test func routingSummaryDisplaysGoogleDualSubBucketsInHeaderAndAntigravitySubheader() throws {
+    let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let routingDir = home.appending(path: ".global-jade/ops-console")
+    try FileManager.default.createDirectory(at: routingDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: home) }
+
+    func load(_ json: String) throws -> RoutingSummary {
+        try Data(json.utf8).write(to: routingDir.appending(path: "state.json"))
+        return RoutingSummary.load(home: home, now: Date(timeIntervalSince1970: 100000))
+    }
+
+    let zh = Labels(language: "zh")
+    let en = Labels(language: "en")
+
+    // Case 1: active_bucket = claude_gpt (normal), secondary = gemini (lean)
+    let claudeActive = try load("""
+    {"generated_ts":100000,"resources":{
+      "primary_dev":"google","primary_dev_available":true,"primary_dev_mode":"auto",
+      "delegate_ranking":["grok","claude"],
+      "self_budget":{"google":{"mode":"normal"},"grok":{"mode":"lean"},"claude":{"mode":"lean"}},
+      "providers":[
+        {"provider":"google","remaining_percent":99,"surplus_percent":-0.9,"hours_to_reset":167.8,
+         "active_bucket":"claude_gpt","active_bucket_label":"Claude+GPT","pace_advice":"on_pace",
+         "sub_buckets":{
+           "claude_gpt":{"label":"Claude+GPT","remaining_percent":99,"surplus_percent":-0.9,"hours_to_reset":167.8,"idle_full":false,"mode":"normal","pace_advice":"on_pace"},
+           "gemini":{"label":"Gemini","remaining_percent":69,"surplus_percent":-11.3,"hours_to_reset":139.7,"idle_full":false,"mode":"lean","pace_advice":"conserve"}
+         }},
+        {"provider":"grok","remaining_percent":12,"surplus_percent":-2.7,"hours_to_reset":45},
+        {"provider":"claude","remaining_percent":16,"surplus_percent":-7.5,"hours_to_reset":56}
+      ]
+    }}
+    """)
+    #expect(claudeActive.summary(zh) == "⚡ 主力 auto→Google/Claude+GPT (-0.9%) · 委派 Grok (-2.7%) > Claude (-7.5%)")
+    #expect(claudeActive.summary(en) == "⚡ Primary auto→Google/Claude+GPT (-0.9%) · Delegate Grok (-2.7%) > Claude (-7.5%)")
+    #expect(claudeActive.dashboardBadge("google", zh)?.text == "自动主力·Claude+GPT · -0.9% · 168h")
+    #expect(claudeActive.dashboardBadge("google", en)?.text == "Auto·Claude+GPT · -0.9% · 168h")
+    let secondaryGeminiZh = try #require(claudeActive.secondaryBucketBadge("google", zh))
+    #expect(secondaryGeminiZh.text == "Gemini·省用 · -11.3% · 140h")
+    #expect(secondaryGeminiZh.color == 0xfbbf24)
+    #expect(claudeActive.secondaryBucketBadge("google", en)?.text == "Gemini·Lean · -11.3% · 140h")
+
+    // Verify DashboardContent attaches primary badge to Google card and secondary badge to Antigravity subheader.
+    let suite = "AILimitTests.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var prefs = Preferences(defaults: defaults, home: home)
+    prefs.language = "zh"
+    let quota = try JSONDecoder().decode(Quota.self, from: Data(dashboardFixture.utf8))
+    let content = DashboardContent(quota: quota, preferences: prefs, routing: claudeActive)
+    let googleCard = content.columns[0][0]
+    #expect(googleCard.badge?.text == "自动主力·Claude+GPT · -0.9% · 168h")
+    #expect(googleCard.sections[0].title == "Antigravity")
+    #expect(googleCard.sections[0].badge?.text == "Gemini·省用 · -11.3% · 140h")
+
+    // Case 2: active_bucket = gemini (lean), secondary = claude_gpt (dispatch_only)
+    let geminiActive = try load("""
+    {"generated_ts":100000,"resources":{
+      "primary_dev":"google","primary_dev_available":true,"primary_dev_mode":"auto",
+      "delegate_ranking":[],
+      "self_budget":{"google":{"mode":"lean"}},
+      "providers":[
+        {"provider":"google","remaining_percent":68,"surplus_percent":-9.7,"hours_to_reset":135.9,
+         "active_bucket":"gemini","active_bucket_label":"Gemini","pace_advice":"conserve",
+         "sub_buckets":{
+           "claude_gpt":{"label":"Claude+GPT","remaining_percent":75,"surplus_percent":-22.2,"hours_to_reset":164,"idle_full":false,"mode":"dispatch_only","pace_advice":"conserve"},
+           "gemini":{"label":"Gemini","remaining_percent":68,"surplus_percent":-9.7,"hours_to_reset":135.9,"idle_full":false,"mode":"lean","pace_advice":"conserve"}
+         }}
+      ]
+    }}
+    """)
+    #expect(geminiActive.summary(zh) == "⚡ 主力 auto→Google/Gemini (-9.7%)")
+    #expect(geminiActive.dashboardBadge("google", zh)?.text == "自动主力·Gemini·省用 · -9.7% · 136h")
+    #expect(geminiActive.dashboardBadge("google", zh)?.color == 0xfbbf24)
+    let secondaryClaudeZh = try #require(geminiActive.secondaryBucketBadge("google", zh))
+    #expect(secondaryClaudeZh.text == "Claude+GPT·禁派 · -22.2% · 164h")
+    #expect(secondaryClaudeZh.color == 0xfca5a5)
+    #expect(geminiActive.secondaryBucketBadge("google", en)?.text == "Claude+GPT·Blocked · -22.2% · 164h")
+
+    // Case 3: active_bucket idle_full = true (surplus null, 100%)
+    let idleFull = try load("""
+    {"generated_ts":100000,"resources":{
+      "primary_dev":"google","primary_dev_available":true,"primary_dev_mode":"auto",
+      "delegate_ranking":[],
+      "self_budget":{"google":{"mode":"normal"}},
+      "providers":[
+        {"provider":"google","remaining_percent":100,"surplus_percent":null,"hours_to_reset":null,
+         "active_bucket":"claude_gpt","active_bucket_label":"Claude+GPT",
+         "sub_buckets":{
+           "claude_gpt":{"label":"Claude+GPT","remaining_percent":100,"surplus_percent":null,"hours_to_reset":null,"idle_full":true,"mode":"normal"},
+           "gemini":{"label":"Gemini","remaining_percent":100,"surplus_percent":null,"hours_to_reset":null,"idle_full":true,"mode":"normal"}
+         }}
+      ]
+    }}
+    """)
+    #expect(idleFull.summary(zh) == "⚡ 主力 auto→Google/Claude+GPT (100%)")
+    let fullBadge = try #require(idleFull.dashboardBadge("google", zh))
+    #expect(fullBadge.text == "自动主力·Claude+GPT · 100%")
+    #expect(fullBadge.color == 0x86efac)
+    let fullSecondary = try #require(idleFull.secondaryBucketBadge("google", zh))
+    #expect(fullSecondary.text == "Gemini · 100%")
+    #expect(fullSecondary.color == 0x86efac)
+
+    // Case 4: Edge cases — empty active_bucket_label, single-entry sub_buckets, mismatched active_bucket key
+    let emptyLabelAndSingle = try load("""
+    {"generated_ts":100000,"resources":{
+      "primary_dev":"google","primary_dev_available":true,"primary_dev_mode":"auto",
+      "delegate_ranking":[],
+      "self_budget":{"google":{"mode":"normal"}},
+      "providers":[
+        {"provider":"google","remaining_percent":99,"surplus_percent":-0.9,"hours_to_reset":168,
+         "active_bucket":"claude_gpt","active_bucket_label":"",
+         "sub_buckets":{"gemini":{"label":"Gemini","remaining_percent":69,"surplus_percent":-11.3,"hours_to_reset":140,"mode":"lean"}}}
+      ]
+    }}
+    """)
+    #expect(emptyLabelAndSingle.summary(zh) == "⚡ 主力 auto→Google (-0.9%)")
+    #expect(emptyLabelAndSingle.dashboardBadge("google", zh)?.text == "自动主力 · -0.9% · 168h")
+    #expect(emptyLabelAndSingle.secondaryBucketBadge("google", zh) == nil)
+
+    let mismatchedKey = try load("""
+    {"generated_ts":100000,"resources":{
+      "primary_dev":"google","primary_dev_available":true,"primary_dev_mode":"auto",
+      "delegate_ranking":[],
+      "self_budget":{"google":{"mode":"normal"}},
+      "providers":[
+        {"provider":"google","remaining_percent":99,"surplus_percent":-0.9,"hours_to_reset":168,
+         "active_bucket":"claude-gpt","active_bucket_label":"Claude+GPT",
+         "sub_buckets":{
+           "claude_gpt":{"label":"Claude+GPT","remaining_percent":99,"surplus_percent":-0.9,"hours_to_reset":168,"mode":"normal"},
+           "gemini":{"label":"Gemini","remaining_percent":69,"surplus_percent":-11.3,"hours_to_reset":140,"mode":"lean"}
+         }}
+      ]
+    }}
+    """)
+    #expect(mismatchedKey.secondaryBucketBadge("google", zh) == nil)
+}
+
 @MainActor
 private func snapshot(_ view: NSView, to url: URL) throws {
     let window = NSWindow(contentRect: view.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
