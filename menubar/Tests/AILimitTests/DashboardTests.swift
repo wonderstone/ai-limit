@@ -779,10 +779,17 @@ func apiCreditExpiriesAndCompactResetTimesRenderVisiblyAcrossProviders(language:
         let agCompact = try #require(labels.compactDate(agReset))
         let agFull = try #require(labels.date(agReset))
 
-        // 1. Claude API & OpenAI API inline expiry dates visibly rendered (0px added, no duplicate normal tranche row)
+        // 1. Claude API (20d -> normal) & OpenAI API (8d -> yellow highlight + countdown + alert; purchased -> normal)
+        let eightDays = labels("8d", "8天")
         #expect(strings.contains("\(labels("Promotional", "赠送余额")) · \(claudeDay)"))
-        #expect(strings.contains("\(labels("Promotional", "赠送余额")) · \(openAIPromoDay)"))
+        #expect(strings.contains("\(labels("Promotional", "赠送余额")) · \(openAIPromoDay) (\(eightDays))"))
         #expect(strings.contains("\(labels("Purchased", "购买余额")) · \(openAIPurchasedDay)"))
+        let openAIPromoField = try #require(texts.first { $0.stringValue == "\(labels("Promotional", "赠送余额")) · \(openAIPromoDay) (\(eightDays))" })
+        #expect(openAIPromoField.textColor == dashboardColor(0xfbbf24))
+        #expect(content.alerts.filter { $0.title.hasPrefix("OA ·") }.map(\.title) == [
+            "OA · \(labels("Promotional", "赠送余额")) · \(openAIPromoDay) (\(eightDays))",
+        ])
+        #expect(content.alerts.filter { $0.title.hasPrefix("CL ·") }.isEmpty)
         #expect(content.columns[1][0].sections[1].rows.map(\.title) == [
             labels("Promotional", "赠送余额"), labels("Purchased", "购买余额"), labels("Last successful read", "最近成功读取"),
         ])
@@ -859,6 +866,125 @@ func apiCreditExpiriesAndCompactResetTimesRenderVisiblyAcrossProviders(language:
         #expect(b1Promo.detail == nil)
         #expect(b1Purchased.detail == purchasedOnlyDay)
         #expect(b1OpenAI.filter { $0.title == labels("Expiring next", "即将到期") }.count == 0)
+    }
+}
+
+@MainActor
+@Test(arguments: ["zh", "en"])
+func promotionalCreditExpiryHighlightsAndAlertsByThresholdAndBuffer(language: String) throws {
+    _ = NSApplication.shared
+    try withFixture { quota, preferences, routing in
+        var preferences = preferences
+        preferences.language = language
+        let labels = preferences.labels
+        let fixedNow = try #require(JSONValue.string("2026-12-21T20:00:00Z").date)
+
+        let in5Days = JSONValue.string("2026-12-26T20:00:00Z")
+        let in12Hours = JSONValue.string("2026-12-22T08:00:00Z")
+        let in14Days = JSONValue.string("2027-01-04T20:00:00Z")
+        let in40Days = JSONValue.string("2027-01-30T20:00:00Z")
+
+        var credits = quota.apiCredits.providers
+        // Claude: 5 days left, $80 > $5 -> RED inline + critical alert (0px extra row)
+        credits["claude"] = [
+            "currency": .string("USD"),
+            "promotional_balance": .number(80), "purchased_balance": .number(0),
+            "grants": .array([.object([
+                "remaining": .number(80), "expires_at": in5Days, "spendable": .bool(true), "expired": .bool(false),
+            ])]),
+            "next_expiring_tranche": .object([
+                "remaining": .number(80), "expires_at": in5Days, "urgency": .string("normal"),
+            ]),
+        ]
+        // OpenAI: promo $5.00 (at buffer -> no alert!) + purchased $100 expiring in 5 days (purchased -> no promo alert!)
+        credits["openai"] = [
+            "currency": .string("USD"),
+            "promotional_balance": .number(5.0), "purchased_balance": .number(100),
+            "grants": .array([.object([
+                "remaining": .number(5.0), "expires_at": in5Days, "spendable": .bool(true), "expired": .bool(false),
+            ])]),
+            "purchased_grants": .array([.object([
+                "remaining": .number(100), "expires_at": in5Days, "spendable": .bool(true), "expired": .bool(false),
+            ])]),
+            "next_expiring_tranche": .object([
+                "remaining": .number(105), "expires_at": in5Days, "urgency": .string("normal"),
+            ]),
+        ]
+        // Google: multi-batch promo (29.95 in 14 days + 178 in 40 days) -> YELLOW on Expiring next, single GG alert, no EN drop
+        credits["google"] = [
+            "currency": .string("NZD"),
+            "promotional_balance": .number(207.95),
+            "grants": .array([
+                .object(["remaining": .number(29.95), "expires_at": in14Days, "spendable": .bool(true)]),
+                .object(["remaining": .number(178), "expires_at": in40Days, "spendable": .bool(true)]),
+            ]),
+            "next_expiring_tranche": .object([
+                "remaining": .number(29.95), "expires_at": in14Days, "urgency": .string("normal"),
+            ]),
+        ]
+
+        let q = Quota(providers: quota.providers, apiCredits: .init(providers: credits), generatedAt: nil)
+        let content = DashboardContent(quota: q, preferences: preferences, routing: routing, now: fixedNow)
+
+        let surface = DashboardSurface()
+        let scroll = try #require(surface.view as? NSScrollView)
+        scroll.frame = NSRect(origin: .zero, size: DashboardSurface.defaultSize)
+        surface.update(content, labels: labels, version: "v0.4.6 (399)", routing: routing.summary(labels),
+                       status: "", actions: [], emptyAction: nil, open: { _ in }) { _ in nil }
+        scroll.layoutSubtreeIfNeeded()
+        let document = try #require(scroll.documentView)
+        #expect(document.frame.height <= DashboardSurface.defaultSize.height)
+
+        @MainActor func fields(in view: NSView) -> [NSTextField] {
+            view.subviews.compactMap { $0 as? NSTextField } + view.subviews.flatMap(fields(in:))
+        }
+        let texts = fields(in: document)
+
+        let day5 = try #require(labels.day(in5Days))
+        let tag5 = labels("5d", "5天")
+        let claudePromoText = "\(labels("Promotional", "赠送余额")) · \(day5) (\(tag5))"
+        let claudeField = try #require(texts.first { $0.stringValue == claudePromoText })
+        #expect(claudeField.textColor == dashboardColor(0xf87171))
+        let clAlerts = content.alerts.filter { $0.title.hasPrefix("CL ·") }
+        #expect(clAlerts.count == 1)
+        #expect(clAlerts[0].title == "CL · \(claudePromoText)")
+        #expect(clAlerts[0].critical == true)
+
+        // OpenAI ($5.00 promo at buffer + purchased in 5d): zero alerts, normal colors
+        #expect(content.alerts.filter { $0.title.hasPrefix("OA ·") }.isEmpty)
+        let openAIRows = content.columns[1][1].sections[1].rows
+        #expect(openAIRows[0].urgency == nil)
+        #expect(openAIRows[1].urgency == nil)
+
+        // Google multi-batch 14d: Expiring next highlighted yellow, single GG alert, date never dropped in EN
+        let day14 = try #require(labels.day(in14Days))
+        let tag14 = labels("14d", "14天")
+        let ggAlerts = content.alerts.filter { $0.title.hasPrefix("GG ·") }
+        #expect(ggAlerts.count == 1)
+        #expect(ggAlerts[0].title == "GG · \(labels("Expiring next", "即将到期")) · \(day14) (\(tag14))")
+        #expect(ggAlerts[0].critical == false)
+        let ggExpField = try #require(texts.first { $0.stringValue.hasPrefix(labels("Expiring next", "即将到期")) })
+        #expect(ggExpField.stringValue.contains(day14))
+        #expect(ggExpField.textColor == dashboardColor(0xfbbf24))
+
+        // <24h with backend red urgency: single red alert with hours tag, no duplicate between Expiring next & Promotional
+        credits["claude"] = [
+            "currency": .string("USD"),
+            "promotional_balance": .number(60), "purchased_balance": .number(0),
+            "grants": .array([.object([
+                "remaining": .number(60), "expires_at": in12Hours, "spendable": .bool(true),
+            ])]),
+            "next_expiring_tranche": .object([
+                "remaining": .number(60), "expires_at": in12Hours, "urgency": .string("red"),
+            ]),
+        ]
+        let urgentContent = DashboardContent(
+            quota: Quota(providers: quota.providers, apiCredits: .init(providers: credits), generatedAt: nil),
+            preferences: preferences, routing: routing, now: fixedNow)
+        let urgentClAlerts = urgentContent.alerts.filter { $0.title.hasPrefix("CL ·") }
+        #expect(urgentClAlerts.count == 1)
+        #expect(urgentClAlerts[0].critical == true)
+        #expect(urgentClAlerts[0].title.contains(labels("12h", "12小时")))
     }
 }
 

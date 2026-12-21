@@ -347,7 +347,8 @@ private final class DashboardCanvas: DashboardBox {
         let ringX = valueX - 26
         let labelWidth = (row.ring ? ringX : valueX) - 8
         let name = text(row.title, NSRect(x: 0, y: y, width: labelWidth, height: height),
-                        size: 10, color: 0xd4d4d8, in: body)
+                        size: 10, weight: row.urgent ? .medium : .regular,
+                        color: row.urgent ? row.color : 0xd4d4d8, in: body)
         if let detail = row.detail {
             let suffix = row.ring ? "  ↻ \(detail)" : " · \(detail)"
             let font = name.font ?? .systemFont(ofSize: 10)
