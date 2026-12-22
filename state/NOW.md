@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-22 10:59 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-22 14:44 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-假日 2x 代码质量冲刺 4 张高 ROI 质量卡（`#34`–`#37`，看板 37/37 全部完成）已全链路闭环并双机上线 **`0.4.8 (401)`**（`e119d06`）：① `#34` 清退 Go 13 个真死代码与最后 2 个 cgo 死文件（`-351` 行，`deadcode` 仅余刻意保留项）；② `#35` 补齐核心低覆盖包单测（`cmd/ai-limit-menubar-bridge` `0% → 93.9%`、`internal/model` `46.8% → 100.0%`、`internal/store` `53.1% → 84.8%`）；③ `#36` 补齐 `cmd/ai-limit/table.go`（`53.8% → 88.7%`）与 `internal/credits` / `providers` 临期赠金与异常边界单测；④ `#37` 在 `release_dual_mac.sh` 与 `build_app.sh` 锁定 Swift 6 `-warnings-as-errors` 零警告门禁、新增 36 项 Swift 安全与 BYOK 边界单测（Swift 57/57 测全绿，`BrowserCookies.swift` 行覆盖 `58.1% → 79.1%`、`SignIn.swift` `100%`）并实战修补 `BrowserCookies.decode` CommonCrypto 截断密文对齐漏洞。全部 4 卡按 `20261222-01` 由 Claude 实现、Copilot BYOK（`openai-api/gpt-5.4`）异厂生产复审 **`PASS | blocking: 0`**（并顺带推动 Global Jade `#278` 极速修好 `gj-worker` Copilot `--add-dir` 与 `shell(swift:*)` 真机验通），Air / Mini 双机 `/health` 均为 `0.4.8 (401) ready` 且 `widget_bridge.healthy = true`（11/11 fresh）。
+`#38` 已双机上线（`62058c7` / `0.4.9 (402)`，看板 38/38 全部完成）：① 新增 `ops-console` 路由快照漂移保护（`RoutingSummary.driftThreshold = 15.0`），当 `ai-limit` 60s 实时剩余与 5 分钟 `ops-console` 快照偏差 `≥15%`（如刚重置 `1% → 100%`）时，卡片角标改显 `路由同步中`、次级子桶显 `<label> · 同步中`、顶栏恢复 `主力 [auto→]<Name> (同步中)`，彻底消除「100% 卡片顶着 -4.6% 省用」打架；② `DashboardView.drawBlock` 按 section 收紧百分比环行留白（`54/26 → 38/22` 省出 20pt，保同区环竖直对齐），Mac mini `626pt` 保存窗宽下 `Claude + GPT · Weekly ↻ 12/28 14:57` 稳显不丢；③ 已把 Grok `1%` 烧完窗口 `+1.0%` 与 5 分钟滞后观察反馈给 `air-antigravity-gj`（`gjd-20261222T013714Z-fb9e01`）。Claude 实现 + Copilot BYOK（`openai-api/gpt-5.4`）首轮复审 **`PASS | blocking: 0`**，`ai-limit-gate` 5/5 + Go 14 包 `-race` + Swift 58 测 `-warnings-as-errors` 全绿，Air / Mini 双机 `/health` 均为 `0.4.9 (402) ready` 且 `widget_bridge.healthy = true`（11/11 fresh）。
 
 ## 当前目标
 
