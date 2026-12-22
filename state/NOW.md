@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-22 16:59 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-23 10:44 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-`#42`–`#43`（OpenAI API 额度双机超时误报未登录修复）已落地并随 `0.4.12 (405)` 准备双机发版（`68b7a70`，看板 43/43 全部完成）：① 实测 OpenAI `credit_grants` 当前耗时 `25.55s–30.23s`，将 `go-core/internal/credits/api.go`（`Fetch`/`openAI`）与 `go-core/cmd/ai-limit-menubar-bridge/main.go` 后台超时链放宽至 `35s` / `40s`、`menubar/Sources/AILimit/BrowserBridge.swift` 放宽至 `50s`，同时严格守住 `ai-limitd` 前台 `7s` 预算不拖慢 `/v1/quota`；② `go-core/internal/engine/menu_bridge.go` `keptCredit` 在瞬态失败时保留 `600s` 内同账号/同组织的新鲜 `ok` 快照（绝不掩盖认证过期、撤回授权或错绑），消除 `platform_session_unavailable` 误报。Claude 实现 + Copilot BYOK（OpenAI 赠金 gpt-5.4）首轮生产复审 **`PASS | blocking: 0`**，`ai-limit-gate` 5/5 + Go `-race` + Swift 102 测全绿。
+`#44`（Codex 点数批次间歇丢失修复，响应 `mini-claude-gj` `gjd-20261222T202204Z-dad4b3`）已获 Tristan 拍板放行并随 `0.4.13 (406)` 准备双机发版（`92c0b4e`，看板 44/44 全部完成）：① `go-core/cmd/ai-limit-menubar-bridge/main.go` 与 `go-core/internal/engine/live.go` 仅在后台 `menubar-bridge` 将 Codex 3 步请求链超时放宽至 `10s`（守住 `ai-limitd` 前台 `2s/5s` SLA）；② `go-core/internal/providers/codex.go` 与 `go-core/internal/providers/codex_batches_cache.go` 补齐 `codex-credit-batches-cache.json`（原子 `0600`、`6h` TTL、同 `account_id`、余额仅减 FIFO 扣减、`batches_source`/`batches_observed_at` 溯源、实时空/零清缓存与只读端内存水位、401/403 不掩盖、畸形/超 128 行防覆盖）；③ `go-core/internal/engine/widget.go` 与 `go-core/internal/engine/engine.go` 在全缓存及聚合拼装路径强制执行 6h 截断。Claude 实现 + Codex 3 轮生产复审（闭环全部同账号/6h/畸形阻塞，虚拟双账号水位隔离经 Tristan 拍板记入 backlog），`ai-limit-gate` 5/5 + Go 14 包 `-race` 全绿。
 
 ## 当前目标
 
