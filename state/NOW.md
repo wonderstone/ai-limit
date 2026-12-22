@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-22 16:03 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-22 16:47 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-C 路代码质量冲刺 `#39`–`#41` 已落地并随 `0.4.10 (403)` 准备双机发版（`fb3b7fb`，看板 41/41 全部完成）：① `#39` 加固 `menubar/Sources/AILimit/BrowserBridge.swift`（`Darwin.poll` 单调时钟有界超时 + 非阻塞写 + `F_SETNOSIGPIPE` + 父端多余 FD 关闭 + `SIGTERM`/`SIGKILL` 回收防僵尸 + `O_NOFOLLOW` 绑定读取），行覆盖 `0.0% → 65.9%`（6 测全绿）；② `#40` 补齐 `go-core/internal/engine`（`80.8% → 90.4%`）与 `go-core/internal/server`（`83.6% → 100.0%`）覆盖与 `-race` 并发压测，实战抓出并修复 `MenuBridge.Refresh` 并发下 14 处 DATA RACE 与私有 cookie 串号隐患；③ `#41` 消除 `menubar/Sources/AILimit/Presentation.swift` 每行 `DateFormatter` 分配，`Presentation.swift` 达 `99.05%`、`CookieExport.swift` 达 `77.53%`。三路 Claude 实现 + Copilot BYOK（OpenAI 赠金 gpt-5.4）首轮生产复审 **`PASS | blocking: 0`**，`ai-limit-gate` 5/5 + Go 14 包 `-race` + Swift 102 测（`-warnings-as-errors`，`816.0 / 850 pt`）全绿。
+`#42`（OpenAI API 额度双机超时误报未登录修复）已落地并随 `0.4.11 (404)` 准备双机发版（`e5c05ec`，看板 42/42 全部完成）：① 将 `go-core/internal/credits/api.go` `openAI()` 截止时间与 `go-core/cmd/ai-limit-menubar-bridge/main.go` 后台桥接 `CreditsTimeout` 放宽至 `15s`（单轮 `22s`），覆盖 OpenAI `credit_grants` 实测 `6.5s–10s` 耗时，同时保留 `ai-limitd` 前台 `7s` 预算不拖慢 `/v1/quota`；② `go-core/internal/engine/menu_bridge.go` 新增 `keptCredit` 在瞬态失败时保留 `600s` 内同账号/同组织的新鲜 `ok` 快照（绝不掩盖认证过期、撤回授权或错绑），消除 `ai-limitd` 误报 `platform_session_unavailable`。Claude 实现 + Copilot BYOK（OpenAI 赠金 gpt-5.4）首轮生产复审 **`PASS | blocking: 0`**，`ai-limit-gate` 5/5 + Go `-race` + Swift 102 测全绿。
 
 ## 当前目标
 
