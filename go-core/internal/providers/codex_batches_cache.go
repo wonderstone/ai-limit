@@ -9,10 +9,11 @@ import (
 	"time"
 )
 
-const (
-	codexBatchesCacheFile = "codex-credit-batches-cache.json"
-	codexBatchesCacheTTL  = 6 * time.Hour
-)
+const codexBatchesCacheFile = "codex-credit-batches-cache.json"
+
+// CodexBatchesCacheTTL bounds how long a cached batch inventory may be served,
+// both here and by consumers of persisted widget snapshots.
+const CodexBatchesCacheTTL = 6 * time.Hour
 
 // codexBatchesCache keeps the last live remaining_balance batches so a
 // transient batch-detail failure does not drop the expiry inventory.
@@ -81,6 +82,16 @@ func storeCodexBatches(s Session, id, observed string, enriched Data) {
 	saveCodexBatchesCache(s.CacheDir, codexBatchesCache{AccountID: id, Observed: observed, Balance: bal, Batches: batches})
 }
 
+// clearCodexBatchesCache drops the cache after an authoritative live empty or
+// zero balance, so a later transient failure cannot resurrect old batches.
+func clearCodexBatchesCache(s Session) {
+	if s.CacheDir == "" || s.CacheReadOnly {
+		return
+	}
+	// A missing file is already the wanted state; other errors are best effort.
+	_ = os.Remove(filepath.Join(s.CacheDir, codexBatchesCacheFile))
+}
+
 // cachedCodexCredits re-derives batches from the last live observation.
 // Every check fails closed (nil): base credits then carry no batches rather
 // than stale or wrong ones. Spending since the observation is deducted from
@@ -94,7 +105,7 @@ func cachedCodexCredits(credits Data, dir, id string, now time.Time) Data {
 		return nil
 	}
 	obs, err := time.Parse(time.RFC3339Nano, cache.Observed)
-	if err != nil || obs.IsZero() || obs.After(now.Add(5*time.Second)) || now.Sub(obs) > codexBatchesCacheTTL {
+	if err != nil || obs.IsZero() || obs.After(now.Add(5*time.Second)) || now.Sub(obs) > CodexBatchesCacheTTL {
 		return nil
 	}
 	liveBal, ok := number(credits["balance"])

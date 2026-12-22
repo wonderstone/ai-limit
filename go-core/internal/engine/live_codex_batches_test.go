@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/wonderstone/ai-limit/go-core/internal/model"
+	"github.com/wonderstone/ai-limit/go-core/internal/providers"
+	"github.com/wonderstone/ai-limit/go-core/internal/store"
 )
 
 // codexBatchTransport answers the Codex web chain and records how much time
@@ -89,5 +91,52 @@ func TestLiveCodexBatchCacheOwnershipAndBudget(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(cachePath); !bytes.Equal(after, written) {
 		t.Fatal("ai-limitd wrote the producer-owned batch cache")
+	}
+}
+
+func TestCodexWidgetExpiresCachedBatches(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	batchKeys := []string{"batches", "next_expiring_tranche", "batches_source", "batches_observed_at"}
+	widget := func(source string, observed any) (store.Widget, row) {
+		credits := row{"balance": "26268", "has_credits": true, "batches": []any{row{"remaining": 23643.}},
+			"next_expiring_tranche": row{"remaining": 23643.}, "batches_source": source}
+		if observed != nil {
+			credits["batches_observed_at"] = observed
+		}
+		codex := row{"source": "web", "available": true, "observed_at": now.Add(-time.Minute).Format(time.RFC3339), "credits": credits}
+		return store.Widget{Data: row{"codex": codex}}, credits
+	}
+	rfc := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339Nano) }
+	for name, tc := range map[string]struct {
+		source   string
+		observed any
+		keep     bool
+	}{
+		"cached older than ttl": {"cached", rfc(-providers.CodexBatchesCacheTTL - time.Second), false},
+		"cached missing":        {"cached", nil, false},
+		"cached invalid":        {"cached", "yesterday", false},
+		"cached non-string":     {"cached", 1.0, false},
+		"cached future":         {"cached", rfc(6 * time.Second), false},
+		"cached within ttl":     {"cached", rfc(-5 * time.Hour), true},
+		"cached at ttl":         {"cached", rfc(-providers.CodexBatchesCacheTTL), true},
+		"live older than ttl":   {"live", rfc(-7 * time.Hour), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, orig := widget(tc.source, tc.observed)
+			p := codexWidget(w, now)
+			credits := model.Obj(p["credits"])
+			if credits["balance"] != "26268" || credits["has_credits"] != true {
+				t.Fatalf("base credits lost: %v", credits)
+			}
+			for _, k := range batchKeys {
+				_, has := credits[k]
+				if want := tc.keep && (k != "batches_observed_at" || tc.observed != nil); has != want {
+					t.Fatalf("%s present=%v want %v: %v", k, has, want, credits)
+				}
+			}
+			if _, ok := orig["batches"]; !ok {
+				t.Fatal("codexWidget mutated the widget snapshot")
+			}
+		})
 	}
 }

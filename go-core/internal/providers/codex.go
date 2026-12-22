@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"regexp"
 	"strconv"
@@ -187,28 +188,59 @@ func (c *Client) Codex(ctx context.Context, s Session) (Data, error) {
 		out["cookie_source"] = s.Profile
 	}
 	credits := obj(out["credits"])
+	usageID := strings.TrimSpace(str(d["account_id"]))
 	if !codexAccount.MatchString(id) {
-		id = strings.TrimSpace(str(d["account_id"]))
+		id = usageID
 	}
-	if credits["has_credits"] == true && credits["unlimited"] != true && codexAccount.MatchString(id) {
-		// Optional per-batch details may fail independently of the quota read.
-		sub, stop := context.WithTimeout(ctx, 8*time.Second)
-		defer stop()
-		b, err := c.request(sub, "GET", origin+"/backend-api/accounts/"+id+"/remaining_balance", h, nil, 256<<10)
-		var balance Data
-		if err == nil && json.Unmarshal(b, &balance) == nil && balance != nil {
-			enriched := obj(codexCredits(credits, balance, now))
-			if enriched != nil && len(arr(enriched["batches"])) > 0 {
-				obs := now.UTC().Format(time.RFC3339Nano)
-				enriched["batches_source"] = "live"
-				enriched["batches_observed_at"] = obs
-				storeCodexBatches(s, id, obs, enriched)
-			}
-			out["credits"] = enriched
-		} else if cached := cachedCodexCredits(credits, s.CacheDir, id, now); cached != nil {
-			// Local only, so it still runs after the request context expired.
-			out["credits"] = cached
-		}
+	if !codexAccount.MatchString(id) || (usageID != "" && usageID != id) {
+		// Unknown account, or usage answered for another account than the
+		// session: no batch read and no cache read or write.
+		return out, nil
+	}
+	if liveBal, ok := number(credits["balance"]); credits["has_credits"] == false || (ok && liveBal == 0) {
+		// Authoritative zero: an old inventory must not come back later.
+		clearCodexBatchesCache(s)
+		return out, nil
+	}
+	if credits["has_credits"] == true && credits["unlimited"] != true {
+		out["credits"] = c.codexBatchCredits(ctx, s, origin, id, h, credits, now)
 	}
 	return out, nil
+}
+
+// codexBatchCredits adds per-batch expiry details. They are optional and may
+// fail independently of the quota read; base credits are the floor.
+func (c *Client) codexBatchCredits(ctx context.Context, s Session, origin, id string, h map[string]string, credits Data, now time.Time) Data {
+	sub, stop := context.WithTimeout(ctx, 8*time.Second)
+	defer stop()
+	b, err := c.request(sub, "GET", origin+"/backend-api/accounts/"+id+"/remaining_balance", h, nil, 256<<10)
+	var pe *Error
+	if errors.As(err, &pe) && pe.Auth {
+		return credits // 401/403: fail closed, never mask it with cached batches
+	}
+	base := credits
+	var balance Data
+	if err == nil && json.Unmarshal(b, &balance) == nil && balance != nil {
+		if enriched := obj(codexCredits(credits, balance, now)); enriched != nil {
+			base = enriched
+		}
+		details, ok := balance["expiring_balance_details"].([]any)
+		if ok && len(arr(base["batches"])) > 0 {
+			obs := now.UTC().Format(time.RFC3339Nano)
+			base["batches_source"] = "live"
+			base["batches_observed_at"] = obs
+			storeCodexBatches(s, id, obs, base)
+			return base
+		}
+		if ok && len(details) == 0 {
+			clearCodexBatchesCache(s) // authoritative live empty
+			return base
+		}
+		// Missing, non-array or unparseable details: malformed upstream payload.
+	}
+	// Local only, so it still runs after the request context expired.
+	if cached := cachedCodexCredits(credits, s.CacheDir, id, now); cached != nil {
+		return cached
+	}
+	return base
 }

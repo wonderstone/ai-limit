@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,13 +16,17 @@ const (
 	autoExpiry  = "2027-12-01T00:00:00Z"
 )
 
-// codexStub serves the three Codex web requests. When fail is set, the
-// remaining_balance call fails with HTTP 500.
+// codexStub serves the Codex web requests. When fail is set, the
+// remaining_balance call fails with HTTP 500; status overrides that code.
 type codexStub struct {
-	balance string
-	fail    bool
-	block   bool // wait for the request deadline instead of answering
-	calls   int
+	balance     string
+	usage       string // raw usage body; default derives from balance
+	details     string // raw expiring_balance_details; default two batches
+	omitDetails bool   // drop expiring_balance_details entirely
+	fail        bool
+	status      int
+	block       bool // wait for the request deadline instead of answering
+	calls       int
 }
 
 func (st *codexStub) client(t *testing.T, now *time.Time) *Client {
@@ -32,6 +37,9 @@ func (st *codexStub) client(t *testing.T, now *time.Time) *Client {
 		}
 		switch {
 		case r.URL.Path == "/backend-api/codex/usage":
+			if st.usage != "" {
+				return reply(200, st.usage)
+			}
 			return reply(200, `{"credits":{"balance":"`+st.balance+`","has_credits":true,"unlimited":false}}`)
 		case strings.HasSuffix(r.URL.Path, "/remaining_balance"):
 			st.calls++
@@ -39,12 +47,21 @@ func (st *codexStub) client(t *testing.T, now *time.Time) *Client {
 				<-r.Context().Done()
 				return nil, r.Context().Err()
 			}
+			if st.status != 0 {
+				return reply(st.status, "sentinel")
+			}
 			if st.fail {
 				return reply(500, "sentinel")
 			}
-			return reply(200, `{"balance":"`+st.balance+`","expiring_balance_details":[`+
-				`{"amount_remaining":"2625","amount_granted":"2625","grant_type":"auto_recharge_credit","expiry_date":"`+autoExpiry+`"},`+
-				`{"amount_remaining":"23643","amount_granted":"25000","grant_type":"promotional_credit","expiry_date":"`+promoExpiry+`"}]}`)
+			if st.omitDetails {
+				return reply(200, `{"balance":"`+st.balance+`"}`)
+			}
+			details := st.details
+			if details == "" {
+				details = `[{"amount_remaining":"2625","amount_granted":"2625","grant_type":"auto_recharge_credit","expiry_date":"` + autoExpiry + `"},` +
+					`{"amount_remaining":"23643","amount_granted":"25000","grant_type":"promotional_credit","expiry_date":"` + promoExpiry + `"}]`
+			}
+			return reply(200, `{"balance":"`+st.balance+`","expiring_balance_details":`+details+`}`)
 		}
 		t.Errorf("unexpected path %s", r.URL.Path)
 		return reply(404, "")
@@ -184,14 +201,114 @@ func TestCodexBatchesCachedFIFODeduction(t *testing.T) {
 		t.Fatalf("full exhaustion: %v", credits)
 	}
 
-	// Nothing left at all: no empty cached batches.
-	st = &codexStub{balance: "0", fail: true}
-	assertBaseOnly(t, codexCreditsOf(t, st.client(t, &now), codexSession(dir)), "0")
-
 	// The cache itself is never mutated by deduction.
 	if cache, ok := loadCodexBatchesCache(dir); !ok || cache.Balance != 26268 || num(cache.Batches[0]["remaining"]) != 23643 {
 		t.Fatalf("deduction mutated the cache: %+v", cache)
 	}
+
+	// Nothing left at all: no empty cached batches.
+	st = &codexStub{balance: "0", fail: true}
+	assertBaseOnly(t, codexCreditsOf(t, st.client(t, &now), codexSession(dir)), "0")
+}
+
+func cacheExists(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, codexBatchesCacheFile))
+	return err == nil
+}
+
+func TestCodexBatchesAuthoritativeEmptyClearsCache(t *testing.T) {
+	t0 := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	now := t0.Add(time.Hour)
+	cases := []struct {
+		name string
+		live *codexStub
+	}{
+		{"empty_then_transient", &codexStub{balance: "26268", details: "[]"}},
+		{"zero_then_transient", &codexStub{balance: "0"}},
+		{"no_credits_then_transient", &codexStub{balance: "26268", usage: `{"credits":{"balance":"26268","has_credits":false,"unlimited":false}}`}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			seed(t, dir, t0)
+			credits := codexCreditsOf(t, tc.live.client(t, &now), codexSession(dir))
+			for _, k := range []string{"batches", "batches_source", "batches_observed_at"} {
+				if _, ok := credits[k]; ok {
+					t.Fatalf("live empty carries %s: %v", k, credits)
+				}
+			}
+			if cacheExists(dir) {
+				t.Fatal("authoritative empty kept the cache")
+			}
+			st := &codexStub{balance: "26268", fail: true}
+			assertBaseOnly(t, codexCreditsOf(t, st.client(t, &now), codexSession(dir)), "26268")
+		})
+	}
+
+	// A read-only consumer never deletes the producer's cache.
+	dir := t.TempDir()
+	seed(t, dir, t0)
+	s := codexSession(dir)
+	s.CacheReadOnly = true
+	codexCreditsOf(t, (&codexStub{balance: "0"}).client(t, &now), s)
+	if !cacheExists(dir) {
+		t.Fatal("read-only session cleared the cache")
+	}
+}
+
+func TestCodexBatchesDetailFailures(t *testing.T) {
+	t0 := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	now := t0.Add(time.Hour)
+
+	for name, details := range map[string]string{"object": "{}", "missing": "", "unparseable": `[{"amount_remaining":"x"}]`} {
+		t.Run("malformed_detail_"+name, func(t *testing.T) {
+			dir := t.TempDir()
+			seed(t, dir, t0)
+			st := &codexStub{balance: "26268", details: details, omitDetails: details == ""}
+			credits := codexCreditsOf(t, st.client(t, &now), codexSession(dir))
+			if credits["batches_source"] != "cached" || len(batchRows(credits)) != 2 || !cacheExists(dir) {
+				t.Fatalf("malformed detail credits: %v", credits)
+			}
+		})
+	}
+
+	for _, code := range []int{401, 403} {
+		t.Run("forbidden_detail_"+strconv.Itoa(code), func(t *testing.T) {
+			dir := t.TempDir()
+			seed(t, dir, t0)
+			st := &codexStub{balance: "26268", status: code}
+			assertBaseOnly(t, codexCreditsOf(t, st.client(t, &now), codexSession(dir)), "26268")
+			if st.calls != 1 {
+				t.Fatalf("remaining_balance calls %d", st.calls)
+			}
+		})
+	}
+
+	t.Run("usage_account_differs", func(t *testing.T) {
+		dir := t.TempDir()
+		seed(t, dir, t0)
+		before, _ := os.ReadFile(filepath.Join(dir, codexBatchesCacheFile))
+		for _, fail := range []bool{false, true} {
+			st := &codexStub{balance: "26268", fail: fail, usage: `{"account_id":"acct_2","credits":{"balance":"26268","has_credits":true,"unlimited":false}}`}
+			assertBaseOnly(t, codexCreditsOf(t, st.client(t, &now), codexSession(dir)), "26268")
+			if st.calls != 0 {
+				t.Fatalf("remaining_balance called on account mismatch (fail=%v)", fail)
+			}
+		}
+		// Zero for the other account must not clear this account's cache either.
+		st := &codexStub{usage: `{"account_id":"acct_2","credits":{"balance":"0","has_credits":false}}`}
+		codexCreditsOf(t, st.client(t, &now), codexSession(dir))
+		after, _ := os.ReadFile(filepath.Join(dir, codexBatchesCacheFile))
+		if string(before) != string(after) {
+			t.Fatal("account mismatch touched the cache")
+		}
+		fresh := t.TempDir()
+		st = &codexStub{balance: "26268", usage: `{"account_id":"acct_2","credits":{"balance":"26268","has_credits":true,"unlimited":false}}`}
+		codexCreditsOf(t, st.client(t, &now), codexSession(fresh))
+		if cacheExists(fresh) {
+			t.Fatal("account mismatch wrote a cache")
+		}
+	})
 }
 
 func TestCodexBatchesCacheFailsClosed(t *testing.T) {
@@ -225,7 +342,7 @@ func TestCodexBatchesCacheFailsClosed(t *testing.T) {
 			c.AccountID = "acct_2"
 			return write(t, c)
 		}},
-		{"older than ttl", "26268", t0.Add(codexBatchesCacheTTL + time.Second), func(t *testing.T) string { return write(t, good()) }},
+		{"older than ttl", "26268", t0.Add(CodexBatchesCacheTTL + time.Second), func(t *testing.T) string { return write(t, good()) }},
 		{"future clock skew", "26268", t0.Add(-6 * time.Second), func(t *testing.T) string { return write(t, good()) }},
 		{"expired earliest batch", "26268", t0.Add(time.Hour), func(t *testing.T) string {
 			c := good()
