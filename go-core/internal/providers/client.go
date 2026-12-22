@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,11 +24,20 @@ const (
 )
 
 type Data = map[string]any
+
+// Client is safe for concurrent use once configured. Do not copy it after
+// first use; share a pointer.
 type Client struct {
 	HTTP    *http.Client
 	Timeout time.Duration
 	Now     func() time.Time
 	BaseURL string // Optional local test server. Never set from a provider response.
+
+	// codexInvalidated records, per Codex account, when this client last saw
+	// an authoritative empty or zero credit state. Cached batch files observed
+	// at or before it are refused, even when the client may not delete them.
+	codexMu          sync.Mutex
+	codexInvalidated map[string]time.Time
 }
 
 // Session belongs to one origin and one account. CacheDir, LogDir and CLIPath

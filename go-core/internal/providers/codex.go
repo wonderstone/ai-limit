@@ -199,7 +199,7 @@ func (c *Client) Codex(ctx context.Context, s Session) (Data, error) {
 	}
 	if liveBal, ok := number(credits["balance"]); credits["has_credits"] == false || (ok && liveBal == 0) {
 		// Authoritative zero: an old inventory must not come back later.
-		clearCodexBatchesCache(s)
+		c.clearCodexBatchesCache(s, id, now)
 		return out, nil
 	}
 	if credits["has_credits"] == true && credits["unlimited"] != true {
@@ -225,22 +225,51 @@ func (c *Client) codexBatchCredits(ctx context.Context, s Session, origin, id st
 			base = enriched
 		}
 		details, ok := balance["expiring_balance_details"].([]any)
-		if ok && len(arr(base["batches"])) > 0 {
+		if ok && len(details) == 0 {
+			c.clearCodexBatchesCache(s, id, now) // authoritative live empty
+			return base
+		}
+		if ok && len(arr(base["batches"])) > 0 && codexDetailsUsable(details, base, now) {
 			obs := now.UTC().Format(time.RFC3339Nano)
 			base["batches_source"] = "live"
 			base["batches_observed_at"] = obs
-			storeCodexBatches(s, id, obs, base)
+			c.storeCodexBatches(s, id, obs, base)
 			return base
 		}
-		if ok && len(details) == 0 {
-			clearCodexBatchesCache(s) // authoritative live empty
-			return base
-		}
-		// Missing, non-array or unparseable details: malformed upstream payload.
+		// Missing, non-array, unparseable or partially malformed details: never
+		// let them replace the last complete inventory.
 	}
 	// Local only, so it still runs after the request context expired.
-	if cached := cachedCodexCredits(credits, s.CacheDir, id, now); cached != nil {
+	if cached := c.cachedCodexCredits(credits, s.CacheDir, id, now); cached != nil {
 		return cached
 	}
 	return base
+}
+
+// codexDetailsUsable reports whether parsed batches are a complete live
+// inventory: every raw row is an object, every row with a positive remaining
+// amount has a parseable expiry, and the active batches cover the balance.
+func codexDetailsUsable(details []any, base Data, now time.Time) bool {
+	for _, v := range details[:min(len(details), 128)] {
+		item := obj(v)
+		if item == nil {
+			return false
+		}
+		if rem, ok := number(firstKey(item, "amount_remaining", "remaining")); ok && rem > 0 {
+			raw := strings.TrimSpace(str(firstKey(item, "expiry_date", "expires_at")))
+			if _, e := time.Parse(time.RFC3339Nano, raw); e != nil {
+				return false
+			}
+		}
+	}
+	activeSum := 0.0
+	for _, v := range arr(base["batches"]) {
+		row := obj(v)
+		exp, e := time.Parse(time.RFC3339Nano, str(row["expires_at"]))
+		if rem := num(row["remaining"]); e == nil && exp.After(now) && rem > 0 {
+			activeSum += rem
+		}
+	}
+	liveBal, ok := number(base["balance"])
+	return !ok || !validBalance(liveBal) || activeSum+0.01 >= liveBal
 }

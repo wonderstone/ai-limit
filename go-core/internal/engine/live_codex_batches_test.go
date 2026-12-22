@@ -140,3 +140,92 @@ func TestCodexWidgetExpiresCachedBatches(t *testing.T) {
 		})
 	}
 }
+
+// Every engine path that serves a cached codex row applies the cached-batch
+// cutoff, even when the enclosing row itself is fresh.
+func TestEngineCodexPathsExpireCachedBatches(t *testing.T) {
+	batchKeys := []string{"batches", "next_expiring_tranche", "batches_source", "batches_observed_at"}
+	codexRow := func(now time.Time, source string, age time.Duration) row {
+		exp := now.Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+		tranche := row{"remaining": 23643., "expires_at": exp}
+		return row{"provider": "codex", "available": true, "observed_at": now.Format(time.RFC3339Nano), "next_expiring_tranche": tranche,
+			"credits": row{"balance": "26268", "has_credits": true, "unlimited": false, "next_expiring_tranche": tranche,
+				"batches":        []any{row{"remaining": 23643., "expires_at": exp, "grant_type": "promotional_credit"}},
+				"batches_source": source, "batches_observed_at": now.Add(-age).UTC().Format(time.RFC3339Nano)}}
+	}
+	check := func(t *testing.T, p row, keep bool) {
+		t.Helper()
+		credits := model.Obj(p["credits"])
+		if credits["balance"] != "26268" || credits["has_credits"] != true || credits["unlimited"] != false {
+			t.Fatalf("base credits lost: %v", credits)
+		}
+		for _, k := range batchKeys {
+			if _, has := credits[k]; has != keep {
+				t.Fatalf("credits %s present=%v want %v: %v", k, has, keep, credits)
+			}
+		}
+		if (p["next_expiring_tranche"] != nil) != keep {
+			t.Fatalf("row tranche present=%v want %v: %v", p["next_expiring_tranche"] != nil, keep, p)
+		}
+	}
+	newEngine := func(t *testing.T) *Engine {
+		cfg := Config{Home: t.TempDir(), CodexTTL: time.Hour, CodexDiskTTL: time.Hour, CacheTTL: time.Hour, StaleTTL: time.Hour}
+		return New(cfg, Registry{Providers: map[string]ProviderCollector{"codex": ProviderFunc(func(context.Context, Options) (row, error) {
+			return nil, nil
+		})}})
+	}
+	cases := []struct {
+		name   string
+		source string
+		age    time.Duration
+		keep   bool
+	}{
+		{"cached past cutoff", "cached", providers.CodexBatchesCacheTTL + time.Minute, false},
+		{"cached within cutoff", "cached", 5 * time.Hour, true},
+		{"live past cutoff", "live", 7 * time.Hour, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Run("memory", func(t *testing.T) {
+				e := newEngine(t)
+				now := time.Now()
+				orig := codexRow(now, tc.source, tc.age)
+				e.codex[true] = entry[row]{now, orig}
+				check(t, e.cachedCodex(true, now), tc.keep)
+				if _, ok := model.Obj(orig["credits"])["batches"]; !ok {
+					t.Fatal("memory cache mutated")
+				}
+			})
+			t.Run("disk", func(t *testing.T) {
+				e := newEngine(t)
+				now := time.Now()
+				disk := model.DiskCache{CachedAt: float64(now.UnixMicro()) / 1e6, Payload: codexRow(now, tc.source, tc.age)}
+				if err := store.WriteJSON(e.cfg.CodexPath, disk); err != nil {
+					t.Fatal(err)
+				}
+				check(t, e.cachedCodex(false, now), tc.keep)
+			})
+			t.Run("aggregate", func(t *testing.T) {
+				e := newEngine(t)
+				now := time.Now()
+				orig := codexRow(now, tc.source, tc.age)
+				e.cache[false] = entry[model.Quota]{now, model.Quota{Providers: model.Records{"codex": orig}}}
+				q := e.Quota(t.Context(), false, false)
+				if !q.CacheHit {
+					t.Fatal("aggregate cache missed")
+				}
+				check(t, q.Providers["codex"], tc.keep)
+				if _, ok := model.Obj(orig["credits"])["batches"]; !ok {
+					t.Fatal("aggregate cache mutated")
+				}
+			})
+			t.Run("stale_and_cached_provider", func(t *testing.T) {
+				e := newEngine(t)
+				now := time.Now()
+				e.good["codex"] = entry[row]{now, codexRow(now, tc.source, tc.age)}
+				check(t, e.stale("codex", "probe_error", "x"), tc.keep)
+				check(t, e.CachedProvider(t.Context(), "codex"), tc.keep)
+			})
+		})
+	}
+}

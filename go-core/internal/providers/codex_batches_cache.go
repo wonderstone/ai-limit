@@ -63,8 +63,9 @@ func loadCodexBatchesCache(dir string) (codexBatchesCache, bool) {
 }
 
 // storeCodexBatches persists live batches. It is a no-op for read-only
-// consumers or an invalid balance.
-func storeCodexBatches(s Session, id, observed string, enriched Data) {
+// consumers or an invalid balance. Once written, the file is newer than any
+// earlier invalidation, so the in-memory watermark is dropped.
+func (c *Client) storeCodexBatches(s Session, id, observed string, enriched Data) {
 	if s.CacheDir == "" || s.CacheReadOnly {
 		return
 	}
@@ -80,11 +81,24 @@ func storeCodexBatches(s Session, id, observed string, enriched Data) {
 		}
 	}
 	saveCodexBatchesCache(s.CacheDir, codexBatchesCache{AccountID: id, Observed: observed, Balance: bal, Batches: batches})
+	c.codexMu.Lock()
+	delete(c.codexInvalidated, id)
+	c.codexMu.Unlock()
 }
 
-// clearCodexBatchesCache drops the cache after an authoritative live empty or
-// zero balance, so a later transient failure cannot resurrect old batches.
-func clearCodexBatchesCache(s Session) {
+// clearCodexBatchesCache runs after an authoritative live empty or zero
+// balance, so a later transient failure cannot resurrect old batches. The
+// in-memory watermark is always recorded; only the cache owner deletes the
+// shared file.
+func (c *Client) clearCodexBatchesCache(s Session, id string, now time.Time) {
+	c.codexMu.Lock()
+	if c.codexInvalidated == nil {
+		c.codexInvalidated = map[string]time.Time{}
+	}
+	if prev, ok := c.codexInvalidated[id]; !ok || now.After(prev) {
+		c.codexInvalidated[id] = now
+	}
+	c.codexMu.Unlock()
 	if s.CacheDir == "" || s.CacheReadOnly {
 		return
 	}
@@ -92,11 +106,18 @@ func clearCodexBatchesCache(s Session) {
 	_ = os.Remove(filepath.Join(s.CacheDir, codexBatchesCacheFile))
 }
 
+func (c *Client) codexInvalidatedAt(id string) (time.Time, bool) {
+	c.codexMu.Lock()
+	defer c.codexMu.Unlock()
+	t, ok := c.codexInvalidated[id]
+	return t, ok
+}
+
 // cachedCodexCredits re-derives batches from the last live observation.
 // Every check fails closed (nil): base credits then carry no batches rather
 // than stale or wrong ones. Spending since the observation is deducted from
 // the earliest-expiring batch first.
-func cachedCodexCredits(credits Data, dir, id string, now time.Time) Data {
+func (c *Client) cachedCodexCredits(credits Data, dir, id string, now time.Time) Data {
 	if credits == nil || dir == "" || id == "" {
 		return nil
 	}
@@ -107,6 +128,9 @@ func cachedCodexCredits(credits Data, dir, id string, now time.Time) Data {
 	obs, err := time.Parse(time.RFC3339Nano, cache.Observed)
 	if err != nil || obs.IsZero() || obs.After(now.Add(5*time.Second)) || now.Sub(obs) > CodexBatchesCacheTTL {
 		return nil
+	}
+	if inv, ok := c.codexInvalidatedAt(id); ok && !obs.After(inv) {
+		return nil // this client saw an authoritative empty or zero after it
 	}
 	liveBal, ok := number(credits["balance"])
 	if !ok || !validBalance(liveBal) || !validBalance(cache.Balance) || liveBal > cache.Balance+0.01 {

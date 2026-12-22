@@ -314,7 +314,7 @@ func (e *Engine) cachedCodex(allow bool, now time.Time) row {
 	v, ok := e.codex[allow]
 	e.mu.Unlock()
 	if ok && now.Sub(v.saved) <= e.cfg.CodexTTL {
-		p := model.Clone(v.value)
+		p := expireCodexRowBatches(model.Clone(v.value), now)
 		model.RefreshTranche("codex", p, now)
 		p["cache"] = cacheMeta("hit", nil, now.Sub(v.saved), e.cfg.CodexTTL)
 		return p
@@ -330,7 +330,7 @@ func (e *Engine) cachedCodex(allow bool, now time.Time) row {
 	if age < 0 || age > e.cfg.CodexTTL || age > e.cfg.CodexDiskTTL {
 		return nil
 	}
-	p := disk.Payload
+	p := expireCodexRowBatches(disk.Payload, now)
 	model.RefreshTranche("codex", p, now)
 	meta := cacheMeta("disk-hit", nil, age, e.cfg.CodexTTL)
 	meta["stale_after_seconds"] = e.cfg.CodexDiskTTL.Seconds()
@@ -365,6 +365,9 @@ func (e *Engine) stale(name, reason, msg string) row {
 		return nil
 	}
 	p := model.Clone(v.value)
+	if name == "codex" {
+		p = expireCodexRowBatches(p, now)
+	}
 	model.RefreshTranche(name, p, now)
 	p["stale"] = true
 	p["stale_reason"] = reason
@@ -420,6 +423,10 @@ func (e *Engine) provider(ctx context.Context, name string, f *flight, direct bo
 		return failure(name, msg)
 	}
 	p := model.Clone(f.result)
+	if name == "codex" && p != nil {
+		// A shared flight result may be read after the cached-batch cutoff.
+		p = expireCodexRowBatches(p, time.Now())
+	}
 	if !direct && retryable(name, p) {
 		if fallback := e.stale(name, "probe_error", model.Text(p["error"])); fallback != nil {
 			return fallback
@@ -442,6 +449,9 @@ func (e *Engine) CachedProvider(ctx context.Context, name string) model.Object {
 	now := time.Now()
 	if ok && store.Fresh(prior.value["observed_at"], now, e.cfg.StaleTTL, 5*time.Second) && now.Sub(prior.saved) <= e.cfg.CacheTTL {
 		p := model.Clone(prior.value)
+		if name == "codex" {
+			p = expireCodexRowBatches(p, now)
+		}
 		model.RefreshTranche(name, p, now)
 		annotate(name, p, false, now)
 		return p
@@ -476,6 +486,9 @@ func (e *Engine) Quota(ctx context.Context, allow, fresh bool) model.Quota {
 		e.mu.Unlock()
 		if age := time.Since(v.saved); ok && age <= e.cfg.CacheTTL {
 			q := model.Clone(v.value)
+			if p := q.Providers["codex"]; p != nil {
+				q.Providers["codex"] = expireCodexRowBatches(p, time.Now())
+			}
 			q.CacheHit = true
 			q.CacheAgeSeconds = model.Round(age.Seconds(), 3)
 			return q

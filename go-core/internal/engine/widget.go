@@ -28,10 +28,7 @@ func codexWidget(w store.Widget, now time.Time) row {
 		!store.Fresh(d["observed_at"], now, ttl, 5*time.Second) {
 		return nil
 	}
-	p := model.Project(d, "provider source available observed_at plan 5h_left 5h_reset 7d_left 7d_reset five_hour weekly groups group_count buckets bucket_count primary secondary credits rate_limit_reset_credits limit_id rate_limit_reached_type")
-	if credits := expireCachedBatches(obj(d["credits"]), now); credits != nil {
-		p["credits"] = credits
-	}
+	p := expireCodexRowBatches(model.Project(d, "provider source available observed_at plan 5h_left 5h_reset 7d_left 7d_reset five_hour weekly groups group_count buckets bucket_count primary secondary credits rate_limit_reset_credits limit_id rate_limit_reached_type"), now)
 	p["cache"] = cacheMeta("widget-hit", d["observed_at"], now.Sub(model.Time(d["observed_at"])), ttl)
 	widgetStale(p, d)
 	return p
@@ -53,6 +50,20 @@ func expireCachedBatches(credits row, now time.Time) row {
 	for _, k := range []string{"batches", "next_expiring_tranche", "batches_source", "batches_observed_at"} {
 		delete(out, k)
 	}
+	return out
+}
+
+// expireCodexRowBatches applies the cached-batch cutoff to a codex row. When
+// the batches expired it returns a shallow copy with new credits and a
+// recomputed (now empty) tranche; p itself is never mutated.
+func expireCodexRowBatches(p row, now time.Time) row {
+	credits := expireCachedBatches(obj(p["credits"]), now)
+	if credits == nil {
+		return p
+	}
+	out := maps.Clone(p)
+	out["credits"] = credits
+	model.RefreshTranche("codex", out, now)
 	return out
 }
 

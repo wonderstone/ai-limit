@@ -368,7 +368,91 @@ func TestCodexBatchesCacheFailsClosed(t *testing.T) {
 	if err := os.Symlink(filepath.Join(src, codexBatchesCacheFile), filepath.Join(link, codexBatchesCacheFile)); err != nil {
 		t.Fatal(err)
 	}
-	if got := cachedCodexCredits(Data{"balance": "26268", "has_credits": true}, link, "acct_1", t0); got != nil {
+	if got := (&Client{}).cachedCodexCredits(Data{"balance": "26268", "has_credits": true}, link, "acct_1", t0); got != nil {
 		t.Fatalf("symlinked cache accepted: %v", got)
+	}
+}
+
+// A read-only daemon that saw an authoritative empty or zero state must not
+// resurrect the producer's older file, and must not touch it either.
+func TestCodexBatchesReadOnlyInvalidation(t *testing.T) {
+	t0 := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name string
+		live codexStub
+	}{
+		{"live_empty", codexStub{balance: "26268", details: "[]"}},
+		{"zero_balance", codexStub{balance: "0"}},
+		{"no_credits", codexStub{balance: "26268", usage: `{"credits":{"balance":"26268","has_credits":false,"unlimited":false}}`}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			seed(t, dir, t0)
+			path := filepath.Join(dir, codexBatchesCacheFile)
+			before, _ := os.ReadFile(path)
+			now := t0.Add(time.Hour)
+			st := tc.live
+			c := st.client(t, &now) // one daemon client across all reads
+			s := codexSession(dir)
+			s.CacheReadOnly = true
+			codexCreditsOf(t, c, s)
+
+			now = now.Add(time.Minute)
+			st.usage, st.balance, st.details, st.fail = "", "26268", "", true
+			assertBaseOnly(t, codexCreditsOf(t, c, s), "26268")
+			if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+				t.Fatalf("read-only daemon touched the cache: %v", err)
+			}
+
+			// The producer later writes a newer inventory: it is accepted.
+			seed(t, dir, now.Add(time.Minute))
+			now = now.Add(2 * time.Minute)
+			if credits := codexCreditsOf(t, c, s); credits["batches_source"] != "cached" || len(batchRows(credits)) != 2 {
+				t.Fatalf("newer producer cache refused: %v", credits)
+			}
+		})
+	}
+}
+
+// A partially malformed live detail array must not replace a complete cache.
+func TestCodexBatchesPartialDetailsKeepCache(t *testing.T) {
+	t0 := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	full := `[{"amount_remaining":"2000","amount_granted":"2000","grant_type":"promotional_credit","expiry_date":"` + promoExpiry + `"},` +
+		`{"amount_remaining":"1000","amount_granted":"1000","grant_type":"auto_recharge_credit","expiry_date":"` + autoExpiry + `"}]`
+	now := t0
+	if credits := codexCreditsOf(t, (&codexStub{balance: "3000", details: full}).client(t, &now), codexSession(dir)); credits["batches_source"] != "live" {
+		t.Fatalf("seed not live: %v", credits)
+	}
+	path := filepath.Join(dir, codexBatchesCacheFile)
+	before, _ := os.ReadFile(path)
+
+	check := func(credits Data) {
+		t.Helper()
+		rows := batchRows(credits)
+		if credits["batches_source"] != "cached" || len(rows) != 2 ||
+			rows[0]["grant_type"] != "promotional_credit" || rows[0]["remaining"] != 2000. ||
+			rows[1]["grant_type"] != "auto_recharge_credit" || rows[1]["remaining"] != 1000. {
+			t.Fatalf("partial details credits: %v", credits)
+		}
+	}
+	now = t0.Add(time.Hour)
+	partial := `[{"amount_remaining":"2000","grant_type":"promotional_credit","expiry_date":"not-a-date"},` +
+		`{"amount_remaining":"1000","amount_granted":"1000","grant_type":"auto_recharge_credit","expiry_date":"` + autoExpiry + `"}]`
+	st := &codexStub{balance: "3000", details: partial}
+	c := st.client(t, &now)
+	check(codexCreditsOf(t, c, codexSession(dir)))
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Fatal("partial details overwrote the cache")
+	}
+	st.fail = true
+	check(codexCreditsOf(t, c, codexSession(dir)))
+
+	// Batches that cannot cover the live balance are not a complete inventory.
+	st = &codexStub{balance: "3000", details: `[{"amount_remaining":"1000","grant_type":"auto_recharge_credit","expiry_date":"` + autoExpiry + `"}]`}
+	check(codexCreditsOf(t, st.client(t, &now), codexSession(dir)))
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Fatal("uncovered balance overwrote the cache")
 	}
 }
