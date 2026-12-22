@@ -20,7 +20,7 @@ func cacheMeta(status string, obs any, age, ttl time.Duration) row {
 	}
 	return m
 }
-func codexWidget(w store.Widget, now time.Time) row {
+func codexWidget(w store.Widget, now time.Time, invalidated func(time.Time) bool) row {
 	d := obj(w.Data["codex"])
 	const ttl = 300 * time.Second
 	if d["source"] != "web" || d["available"] != true ||
@@ -28,7 +28,7 @@ func codexWidget(w store.Widget, now time.Time) row {
 		!store.Fresh(d["observed_at"], now, ttl, 5*time.Second) {
 		return nil
 	}
-	p := expireCodexRowBatches(model.Project(d, "provider source available observed_at plan 5h_left 5h_reset 7d_left 7d_reset five_hour weekly groups group_count buckets bucket_count primary secondary credits rate_limit_reset_credits limit_id rate_limit_reached_type"), now)
+	p := expireCodexRowBatches(model.Project(d, "provider source available observed_at plan 5h_left 5h_reset 7d_left 7d_reset five_hour weekly groups group_count buckets bucket_count primary secondary credits rate_limit_reset_credits limit_id rate_limit_reached_type"), now, invalidated)
 	p["cache"] = cacheMeta("widget-hit", d["observed_at"], now.Sub(model.Time(d["observed_at"])), ttl)
 	widgetStale(p, d)
 	return p
@@ -36,14 +36,17 @@ func codexWidget(w store.Widget, now time.Time) row {
 
 // expireCachedBatches returns a copy of credits without the batch inventory
 // when it came from the local cache and is missing, unparseable, from the
-// future or older than the provider TTL; nil means keep credits as they are.
-func expireCachedBatches(credits row, now time.Time) row {
+// future, older than the provider TTL, or at or before an authoritative
+// empty/zero read reported by invalidated (nil-safe); nil means keep credits
+// as they are.
+func expireCachedBatches(credits row, now time.Time, invalidated func(time.Time) bool) row {
 	if credits["batches_source"] != "cached" {
 		return nil
 	}
 	s, _ := credits["batches_observed_at"].(string)
 	obs, err := time.Parse(time.RFC3339Nano, s)
-	if err == nil && !obs.After(now.Add(5*time.Second)) && now.Sub(obs) <= providers.CodexBatchesCacheTTL {
+	if err == nil && !obs.After(now.Add(5*time.Second)) && now.Sub(obs) <= providers.CodexBatchesCacheTTL &&
+		(invalidated == nil || !invalidated(obs)) {
 		return nil
 	}
 	out := maps.Clone(credits)
@@ -56,8 +59,8 @@ func expireCachedBatches(credits row, now time.Time) row {
 // expireCodexRowBatches applies the cached-batch cutoff to a codex row. When
 // the batches expired it returns a shallow copy with new credits and a
 // recomputed (now empty) tranche; p itself is never mutated.
-func expireCodexRowBatches(p row, now time.Time) row {
-	credits := expireCachedBatches(obj(p["credits"]), now)
+func expireCodexRowBatches(p row, now time.Time, invalidated func(time.Time) bool) row {
+	credits := expireCachedBatches(obj(p["credits"]), now, invalidated)
 	if credits == nil {
 		return p
 	}
@@ -65,6 +68,12 @@ func expireCodexRowBatches(p row, now time.Time) row {
 	out["credits"] = credits
 	model.RefreshTranche("codex", out, now)
 	return out
+}
+
+// expireCodexRowBatches applies the cached-batch cutoff together with the
+// registry's read-only invalidation watermark.
+func (e *Engine) expireCodexRowBatches(p row, now time.Time) row {
+	return expireCodexRowBatches(p, now, e.reg.CodexBatchInvalidated)
 }
 
 func widgetStale(p, d row) {

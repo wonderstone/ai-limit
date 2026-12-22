@@ -247,15 +247,24 @@ func (c *Client) codexBatchCredits(ctx context.Context, s Session, origin, id st
 }
 
 // codexDetailsUsable reports whether parsed batches are a complete live
-// inventory: every raw row is an object, every row with a positive remaining
-// amount has a parseable expiry, and the active batches cover the balance.
+// inventory: at most 128 rows (all retained by codexBatches), every raw row
+// is an object with a parseable non-negative remaining amount, every row with
+// a positive remaining amount has a parseable expiry, and the active batches
+// cover the balance.
 func codexDetailsUsable(details []any, base Data, now time.Time) bool {
-	for _, v := range details[:min(len(details), 128)] {
+	if len(details) > 128 {
+		return false
+	}
+	for _, v := range details {
 		item := obj(v)
 		if item == nil {
 			return false
 		}
-		if rem, ok := number(firstKey(item, "amount_remaining", "remaining")); ok && rem > 0 {
+		rem, ok := number(firstKey(item, "amount_remaining", "remaining"))
+		if !ok || !validBalance(rem) {
+			return false
+		}
+		if rem > 0 {
 			raw := strings.TrimSpace(str(firstKey(item, "expiry_date", "expires_at")))
 			if _, e := time.Parse(time.RFC3339Nano, raw); e != nil {
 				return false

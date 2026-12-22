@@ -123,7 +123,7 @@ func TestCodexWidgetExpiresCachedBatches(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, orig := widget(tc.source, tc.observed)
-			p := codexWidget(w, now)
+			p := codexWidget(w, now, nil)
 			credits := model.Obj(p["credits"])
 			if credits["balance"] != "26268" || credits["has_credits"] != true {
 				t.Fatalf("base credits lost: %v", credits)
@@ -138,6 +138,160 @@ func TestCodexWidgetExpiresCachedBatches(t *testing.T) {
 				t.Fatal("codexWidget mutated the widget snapshot")
 			}
 		})
+	}
+}
+
+// codexModeTransport answers the Codex web chain; mode selects the
+// remaining_balance reply: "ok" (two batches), "fail" (HTTP 500) or "empty"
+// (authoritative live []). Other hosts get 404.
+func codexModeTransport(t *testing.T, mode *atomic.Value) *http.Client {
+	t.Helper()
+	return &http.Client{Transport: quotaTransport(func(r *http.Request) (*http.Response, error) {
+		reply := func(code int, body string) (*http.Response, error) {
+			return &http.Response{StatusCode: code, Header: http.Header{}, Request: r, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
+		switch {
+		case r.URL.Path == "/api/auth/session":
+			return reply(200, `{"accessToken":"tok","account":{"id":"acct_1"}}`)
+		case r.URL.Path == "/backend-api/codex/usage":
+			return reply(200, `{"rate_limit":{"primary_window":{"used_percent":10,"limit_window_seconds":18000}},"credits":{"balance":"26268","has_credits":true,"unlimited":false}}`)
+		case r.URL.Path == "/backend-api/accounts/acct_1/remaining_balance":
+			switch mode.Load() {
+			case "fail":
+				return reply(500, "sentinel")
+			case "empty":
+				return reply(200, `{"balance":"26268","expiring_balance_details":[]}`)
+			}
+			exp := time.Now().Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+			return reply(200, `{"balance":"26268","expiring_balance_details":[{"amount_remaining":"23643","amount_granted":"25000","grant_type":"promotional_credit","expiry_date":"`+exp+`"},{"amount_remaining":"2625","grant_type":"auto_recharge_credit","expiry_date":"2099-01-01T00:00:00Z"}]}`)
+		}
+		return reply(404, "")
+	})}
+}
+
+// A direct daemon probe that sees an authoritative live empty must also
+// invalidate cached batches already held in the engine's aggregate and
+// codex memory caches; a newer producer inventory is accepted again.
+func TestEngineHonorsCodexBatchInvalidationWatermark(t *testing.T) {
+	c := liveConfig(t)
+	c.ProviderTimeout = 10 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	var mode atomic.Value
+	mode.Store("ok")
+	client := codexModeTransport(t, &mode)
+
+	producer := liveRegistry(c, client, &MenuBridge{input: MenuInput{Profiles: []MenuProfile{{Profile: "Firefox", Headers: map[string]string{"chatgpt.com": "__Secure-next-auth.session-token=x"}}}}})
+	seedProducer := func() {
+		t.Helper()
+		mode.Store("ok")
+		p, err := producer.Providers["codex"].Collect(ctx, Options{})
+		if err != nil || model.Obj(p["credits"])["batches_source"] != "live" {
+			t.Fatalf("producer seed: %v %v", p, err)
+		}
+	}
+	seedProducer()
+
+	liveFile(t, filepath.Join(c.ConfigDir, "browser-sessions.json"), `{"chatgpt.com":[{"token":"tok","account_id":"acct_1"}]}`)
+	c.ProviderTimeout = 5 * time.Second
+	c.Deadline = 5 * time.Second
+	e := New(c, newLiveRegistry(c, client))
+	t.Cleanup(e.Close)
+	codexCredits := func(q model.Quota) row {
+		t.Helper()
+		p := q.Providers["codex"]
+		credits := model.Obj(p["credits"])
+		if p["available"] != true || credits["balance"] != "26268" || credits["has_credits"] != true {
+			t.Fatalf("base codex quota lost: %v", p)
+		}
+		return credits
+	}
+	stripped := func(t *testing.T, q model.Quota) {
+		t.Helper()
+		credits := codexCredits(q)
+		for _, k := range []string{"batches", "next_expiring_tranche", "batches_source", "batches_observed_at"} {
+			if _, ok := credits[k]; ok {
+				t.Fatalf("invalidated batches served (%s): %v", k, credits)
+			}
+		}
+		if q.Providers["codex"]["next_expiring_tranche"] != nil {
+			t.Fatalf("invalidated row tranche served: %v", q.Providers["codex"])
+		}
+	}
+
+	mode.Store("fail")
+	t0 := codexCredits(e.Quota(ctx, false, false))
+	if t0["batches_source"] != "cached" || t0["batches_observed_at"] == nil {
+		t.Fatalf("daemon did not serve cached batches: %v", t0)
+	}
+
+	mode.Store("empty")
+	if p := e.Provider(ctx, "codex", true); model.Obj(p["credits"])["batches_source"] != nil {
+		t.Fatalf("direct probe kept batches after live empty: %v", p)
+	}
+
+	mode.Store("fail")
+	q := e.Quota(ctx, false, false)
+	if !q.CacheHit {
+		t.Fatal("aggregate cache missed")
+	}
+	stripped(t, q)
+	q = e.Quota(ctx, false, true)
+	if q.CacheHit || model.Obj(q.Providers["codex"]["cache"])["status"] != "hit" {
+		t.Fatalf("want codex memory cache hit: %v", q.Providers["codex"]["cache"])
+	}
+	stripped(t, q)
+
+	// The producer writes a newer inventory after the watermark.
+	seedProducer()
+	e.mu.Lock()
+	clear(e.codex)
+	clear(e.cache)
+	e.mu.Unlock()
+	mode.Store("fail")
+	newer := codexCredits(e.Quota(ctx, false, true))
+	if newer["batches_source"] != "cached" || newer["batches_observed_at"] == t0["batches_observed_at"] || len(model.List(newer["batches"])) != 2 {
+		t.Fatalf("newer producer inventory refused: %v", newer)
+	}
+	if q := e.Quota(ctx, false, false); !q.CacheHit || codexCredits(q)["batches_source"] != "cached" {
+		t.Fatalf("newer inventory dropped from aggregate cache: %v", q.Providers["codex"])
+	}
+}
+
+// Quota reapplies the cached-batch cutoff after waiting for api_credits, so a
+// row that crossed the 6h cutoff during that wait is not served.
+func TestQuotaReappliesBatchCutoffAfterCredits(t *testing.T) {
+	const margin, wait = 150 * time.Millisecond, 400 * time.Millisecond
+	cfg := Config{Home: t.TempDir(), Deadline: 5 * time.Second, CodexTTL: time.Hour, CodexDiskTTL: time.Hour, CacheTTL: time.Hour, StaleTTL: time.Hour, ReadOnly: true}
+	codex := ProviderFunc(func(context.Context, Options) (row, error) {
+		now := time.Now()
+		exp := now.Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+		return row{"available": true, "source": "web", "observed_at": model.ISO(now),
+			"credits": row{"balance": "26268", "has_credits": true, "unlimited": false,
+				"batches":        []any{row{"remaining": 23643., "expires_at": exp, "grant_type": "promotional_credit"}},
+				"batches_source": "cached", "batches_observed_at": now.Add(-providers.CodexBatchesCacheTTL + margin).UTC().Format(time.RFC3339Nano)}}, nil
+	})
+	credits := CreditsFunc(func(ctx context.Context) (model.Records, error) {
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+		}
+		return model.Records{}, nil
+	})
+	e := New(cfg, Registry{Providers: map[string]ProviderCollector{"codex": codex}, Credits: credits})
+	t.Cleanup(e.Close)
+	p := e.Quota(t.Context(), false, true).Providers["codex"]
+	got := model.Obj(p["credits"])
+	if p["available"] != true || got["balance"] != "26268" || got["has_credits"] != true {
+		t.Fatalf("base credits lost: %v", p)
+	}
+	for _, k := range []string{"batches", "next_expiring_tranche", "batches_source", "batches_observed_at"} {
+		if _, ok := got[k]; ok {
+			t.Fatalf("batches past cutoff served (%s): %v", k, got)
+		}
+	}
+	if p["next_expiring_tranche"] != nil {
+		t.Fatalf("row tranche past cutoff served: %v", p)
 	}
 }
 

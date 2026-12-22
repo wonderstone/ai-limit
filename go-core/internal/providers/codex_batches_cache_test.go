@@ -455,4 +455,51 @@ func TestCodexBatchesPartialDetailsKeepCache(t *testing.T) {
 	if after, _ := os.ReadFile(path); string(after) != string(before) {
 		t.Fatal("uncovered balance overwrote the cache")
 	}
+
+	// An unparseable or negative remaining amount, even beside a row that
+	// covers the balance, is not a complete inventory.
+	promo := `{"amount_remaining":"3000","grant_type":"promotional_credit","expiry_date":"` + promoExpiry + `"}`
+	for name, bad := range map[string]string{
+		"unparseable": `{"amount_remaining":"bad","grant_type":"auto_recharge_credit","expiry_date":"` + autoExpiry + `"}`,
+		"missing":     `{"grant_type":"auto_recharge_credit","expiry_date":"` + autoExpiry + `"}`,
+		"negative":    `{"amount_remaining":"-1","grant_type":"auto_recharge_credit","expiry_date":"` + autoExpiry + `"}`,
+		"nan":         `{"amount_remaining":"NaN","grant_type":"auto_recharge_credit","expiry_date":"` + autoExpiry + `"}`,
+	} {
+		st = &codexStub{balance: "3000", details: "[" + promo + "," + bad + "]"}
+		check(codexCreditsOf(t, st.client(t, &now), codexSession(dir)))
+		if after, _ := os.ReadFile(path); string(after) != string(before) {
+			t.Fatalf("%s remaining overwrote the cache", name)
+		}
+	}
+
+	// More than 128 rows cannot all be retained, so the array is rejected
+	// even when the first 128 are valid and cover the balance.
+	rows := []string{promo}
+	for len(rows) < 128 {
+		rows = append(rows, `{"amount_remaining":"0","grant_type":"auto_recharge_credit","expiry_date":"`+autoExpiry+`"}`)
+	}
+	for name, extra := range map[string]string{"non_object": `"junk"`, "extra_row": rows[1]} {
+		st = &codexStub{balance: "3000", details: "[" + strings.Join(append(rows[:128:128], extra), ",") + "]"}
+		check(codexCreditsOf(t, st.client(t, &now), codexSession(dir)))
+		if after, _ := os.ReadFile(path); string(after) != string(before) {
+			t.Fatalf("129-row %s overwrote the cache", name)
+		}
+	}
+	// Exactly 128 valid rows remain a usable live inventory.
+	st = &codexStub{balance: "3000", details: "[" + strings.Join(rows, ",") + "]"}
+	if credits := codexCreditsOf(t, st.client(t, &now), codexSession(t.TempDir())); credits["batches_source"] != "live" {
+		t.Fatalf("128 valid rows not live: %v", credits)
+	}
+}
+
+func TestCodexBatchInvalidatedWatermark(t *testing.T) {
+	t0 := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	c := &Client{}
+	if c.CodexBatchInvalidated(t0) {
+		t.Fatal("no watermark yet")
+	}
+	c.clearCodexBatchesCache(Session{CacheReadOnly: true}, "acct_1", t0)
+	if !c.CodexBatchInvalidated(t0) || !c.CodexBatchInvalidated(t0.Add(-time.Second)) || c.CodexBatchInvalidated(t0.Add(time.Nanosecond)) {
+		t.Fatal("watermark comparison")
+	}
 }

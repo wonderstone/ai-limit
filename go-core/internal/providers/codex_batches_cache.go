@@ -113,6 +113,21 @@ func (c *Client) codexInvalidatedAt(id string) (time.Time, bool) {
 	return t, ok
 }
 
+// CodexBatchInvalidated reports whether a cached batch observation at obs
+// is at or older than an authoritative empty/zero credit observation on
+// this client. Engine caches use it so a row assembled before the
+// invalidation cannot keep serving the older inventory.
+func (c *Client) CodexBatchInvalidated(obs time.Time) bool {
+	c.codexMu.Lock()
+	defer c.codexMu.Unlock()
+	for _, inv := range c.codexInvalidated {
+		if !obs.After(inv) {
+			return true
+		}
+	}
+	return false
+}
+
 // cachedCodexCredits re-derives batches from the last live observation.
 // Every check fails closed (nil): base credits then carry no batches rather
 // than stale or wrong ones. Spending since the observation is deducted from

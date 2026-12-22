@@ -161,7 +161,7 @@ func liveRegistry(c Config, client *http.Client, producer *MenuBridge) Registry 
 	p["codex"] = ProviderFunc(func(ctx context.Context, o Options) (row, error) {
 		sessions, configured := browser.lookup("chatgpt.com")
 		if producer == nil && !configured {
-			if d := codexWidget(o.widget, time.Now()); d != nil {
+			if d := codexWidget(o.widget, time.Now(), u.CodexBatchInvalidated); d != nil {
 				return d, nil
 			}
 		}
@@ -366,7 +366,7 @@ func liveRegistry(c Config, client *http.Client, producer *MenuBridge) Registry 
 		}
 		return records, nil
 	})
-	return Registry{Providers: p, Credits: billing}
+	return Registry{Providers: p, Credits: billing, CodexBatchInvalidated: u.CodexBatchInvalidated}
 }
 
 func copilotCLIAuth(ctx context.Context, env map[string]string) map[string]string {

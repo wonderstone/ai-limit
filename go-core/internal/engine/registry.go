@@ -34,6 +34,10 @@ type CreditsCollector interface {
 type Registry struct {
 	Providers map[string]ProviderCollector
 	Credits   CreditsCollector
+	// CodexBatchInvalidated optionally reports whether a cached Codex batch
+	// observation is at or older than an authoritative empty/zero credit
+	// read. Nil means no watermark is known.
+	CodexBatchInvalidated func(obs time.Time) bool
 }
 type ProviderFunc func(context.Context, Options) (model.Object, error)
 
