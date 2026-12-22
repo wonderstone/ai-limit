@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -278,8 +279,11 @@ func (b *MenuBridge) publish(rows, records model.Records, now time.Time) error {
 		}
 	}
 	safe := model.Records{}
+	priorCredits := obj(previous.Data["api_credits_v1"])
 	for _, name := range []string{"claude", "google", "openai"} {
 		if r := credits.BridgeEntry(records[name]); r != nil {
+			safe[name] = r
+		} else if r := keptCredit(records[name], obj(priorCredits[name]), now); r != nil {
 			safe[name] = r
 		}
 	}
@@ -298,6 +302,36 @@ func (b *MenuBridge) publish(rows, records model.Records, now time.Time) error {
 		return store.ErrTooLarge
 	}
 	return store.AtomicWrite(b.path, append(data, '\n'))
+}
+
+// keptCredit carries a fresh verified balance across a transient refresh
+// failure of the same binding, so the daemon does not misread a slow upstream
+// as a missing session. Auth failures never reach here: BridgeEntry already
+// publishes them. Consent, configuration and identity changes drop the old
+// balance, and the prior observed_at still ages it out after BridgeTTL.
+func keptCredit(rec, prior row, now time.Time) row {
+	p := credits.BridgeEntry(prior)
+	if p == nil || p["status"] != "ok" || !store.Fresh(p["observed_at"], now, credits.BridgeTTL, 5*time.Second) {
+		return nil
+	}
+	if rec == nil {
+		return p
+	}
+	if rec["status"] != "error" && rec["status"] != "stale" || rec["error_code"] == "account_mismatch" {
+		return nil
+	}
+	switch rec["binding_status"] {
+	case "mismatch", "invalid", "unbound":
+		return nil
+	}
+	for k, fields := range map[string][]string{"account_identity": {"profile", "label"}, "organization_identity": {"id", "name"}} {
+		for _, f := range fields {
+			if !reflect.DeepEqual(obj(rec[k])[f], obj(p[k])[f]) {
+				return nil
+			}
+		}
+	}
+	return p
 }
 
 // Keep the existing widget consumer contract for fields named differently in

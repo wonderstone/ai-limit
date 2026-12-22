@@ -435,7 +435,9 @@ func (c *Client) openAI(ctx context.Context, b Binding, s Session) (Data, string
 	if s.OrgID != b.OrgID {
 		return nil, "account_mismatch"
 	}
-	ctx, cancel := c.deadline(ctx, 5*time.Second)
+	// credit_grants alone can take 6-10s; Client.Timeout still caps the
+	// daemon's foreground path below its /v1/quota deadline.
+	ctx, cancel := c.deadline(ctx, 15*time.Second)
 	defer cancel()
 	const root = "https://api.openai.com/v1/dashboard"
 	const origin = "https://platform.openai.com"

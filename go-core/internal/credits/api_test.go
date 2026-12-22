@@ -382,3 +382,37 @@ func TestTrancheRounding(t *testing.T) {
 		t.Fatal(row)
 	}
 }
+
+// credit_grants can take 6-10s upstream. The exchange must not impose its own
+// 5s cap, while Client.Timeout still bounds the daemon's foreground path.
+func TestOpenAIDeadlineFollowsClientTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		timeout  time.Duration
+		min, max time.Duration
+	}{
+		{15 * time.Second, 10 * time.Second, 15 * time.Second},
+		{7 * time.Second, 5 * time.Second, 7 * time.Second},
+	} {
+		var calls atomic.Int32
+		c := offline(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			d, ok := r.Context().Deadline()
+			if left := time.Until(d); !ok || left <= tc.min || left > tc.max {
+				t.Errorf("timeout %v: %s deadline %v left, want (%v, %v]", tc.timeout, r.URL.Path, left, tc.min, tc.max)
+			}
+			switch r.URL.Path {
+			case "/v1/dashboard/onboarding/login":
+				io.WriteString(w, login)
+			case "/v1/dashboard/billing/credit_grants":
+				io.WriteString(w, balance)
+			default:
+				w.WriteHeader(500)
+			}
+		})
+		c.Timeout = tc.timeout
+		c.Now = func() time.Time { return fixtureTime }
+		if d, code := c.openAI(t.Context(), aiBinding, aiSession); code != "" || d == nil || calls.Load() != 2 {
+			t.Fatalf("timeout %v: code=%q calls=%d", tc.timeout, code, calls.Load())
+		}
+	}
+}

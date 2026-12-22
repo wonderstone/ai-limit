@@ -52,8 +52,23 @@ type refresher interface {
 	Refresh(context.Context, engine.MenuInput) error
 }
 
+// bridgeCreditsTimeout lets the background producer wait for slow billing
+// endpoints; the daemon keeps its own shorter foreground budget.
+const bridgeCreditsTimeout = 15 * time.Second
+
+// refreshTimeout leaves room for a full credit fetch plus local reads and the
+// atomic write, while staying well under the app's own bridge timeout.
+const refreshTimeout = 22 * time.Second
+
+func bridgeConfig(cfg engine.Config) engine.Config {
+	if cfg.CreditsTimeout < bridgeCreditsTimeout {
+		cfg.CreditsTimeout = bridgeCreditsTimeout
+	}
+	return cfg
+}
+
 func produce(cfg engine.Config, input io.Reader, output io.Writer) {
-	serve(engine.NewMenuBridge(cfg), input, output)
+	serve(engine.NewMenuBridge(bridgeConfig(cfg)), input, output)
 }
 
 func serve(bridge refresher, input io.Reader, output io.Writer) {
@@ -70,7 +85,7 @@ func serve(bridge refresher, input io.Reader, output io.Writer) {
 			if request.Force {
 				result.Pages = bridge.RefreshPages(context.Background())
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
 			err = bridge.Refresh(ctx, request)
 			cancel()
 		}
