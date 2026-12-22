@@ -1,0 +1,93 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/wonderstone/ai-limit/go-core/internal/model"
+)
+
+// codexBatchTransport answers the Codex web chain and records how much time
+// the remaining_balance request had left.
+func codexBatchTransport(t *testing.T, fail bool, budget *atomic.Int64) *http.Client {
+	t.Helper()
+	return &http.Client{Transport: quotaTransport(func(r *http.Request) (*http.Response, error) {
+		reply := func(code int, body string) (*http.Response, error) {
+			return &http.Response{StatusCode: code, Header: http.Header{}, Request: r, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
+		switch {
+		case r.URL.Path == "/api/auth/session":
+			return reply(200, `{"accessToken":"tok","account":{"id":"acct_1"}}`)
+		case r.URL.Path == "/backend-api/codex/usage":
+			return reply(200, `{"rate_limit":{"primary_window":{"used_percent":10,"limit_window_seconds":18000}},"credits":{"balance":"26268","has_credits":true,"unlimited":false}}`)
+		case r.URL.Path == "/backend-api/accounts/acct_1/remaining_balance":
+			if d, ok := r.Context().Deadline(); ok {
+				budget.Store(int64(time.Until(d)))
+			}
+			if fail {
+				return reply(500, "sentinel")
+			}
+			exp := time.Now().Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+			return reply(200, `{"balance":"26268","expiring_balance_details":[{"amount_remaining":"23643","amount_granted":"25000","grant_type":"promotional_credit","expiry_date":"`+exp+`"},{"amount_remaining":"2625","grant_type":"auto_recharge_credit","expiry_date":"2099-01-01T00:00:00Z"}]}`)
+		}
+		t.Errorf("unexpected request %s", r.URL)
+		return reply(404, "")
+	})}
+}
+
+func TestLiveCodexBatchCacheOwnershipAndBudget(t *testing.T) {
+	c := liveConfig(t)
+	// The aggregate deadline (1s here) must not clip the producer's chain.
+	c.ProviderTimeout = 10 * time.Second
+	cachePath := filepath.Join(c.ConfigDir, "codex-credit-batches-cache.json")
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+
+	// Menu bar producer: writes the cache and gets more than 2s.
+	var budget atomic.Int64
+	b := &MenuBridge{input: MenuInput{Profiles: []MenuProfile{{Profile: "Firefox", Headers: map[string]string{"chatgpt.com": "__Secure-next-auth.session-token=x"}}}}}
+	r := liveRegistry(c, codexBatchTransport(t, false, &budget), b)
+	p, err := r.Providers["codex"].Collect(ctx, Options{})
+	credits := model.Obj(p["credits"])
+	if err != nil || credits["batches_source"] != "live" {
+		t.Fatalf("producer read: %v %v", p, err)
+	}
+	if got := time.Duration(budget.Load()); got <= 2*time.Second {
+		t.Fatalf("producer remaining_balance budget %v, want > 2s", got)
+	}
+	info, err := os.Stat(cachePath)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("producer cache: %v %v", info, err)
+	}
+	written, _ := os.ReadFile(cachePath)
+
+	// ai-limitd: read-only cache consumer within the 2s foreground budget.
+	liveFile(t, filepath.Join(c.ConfigDir, "browser-sessions.json"), `{"chatgpt.com":[{"token":"tok","account_id":"acct_1"}]}`)
+	c.ProviderTimeout = 5 * time.Second
+	budget.Store(0)
+	p, err = newLiveRegistry(c, codexBatchTransport(t, true, &budget)).Providers["codex"].Collect(ctx, Options{})
+	credits = model.Obj(p["credits"])
+	if err != nil || credits["batches_source"] != "cached" || credits["next_expiring_tranche"] == nil {
+		t.Fatalf("daemon cached read: %v %v", p, err)
+	}
+	if got := time.Duration(budget.Load()); got <= 0 || got > 2*time.Second {
+		t.Fatalf("daemon remaining_balance budget %v, want <= 2s", got)
+	}
+
+	// A successful daemon read never rewrites the producer's cache.
+	p, err = newLiveRegistry(c, codexBatchTransport(t, false, &budget)).Providers["codex"].Collect(ctx, Options{})
+	if err != nil || model.Obj(p["credits"])["batches_source"] != "live" {
+		t.Fatalf("daemon live read: %v %v", p, err)
+	}
+	if after, _ := os.ReadFile(cachePath); !bytes.Equal(after, written) {
+		t.Fatal("ai-limitd wrote the producer-owned batch cache")
+	}
+}

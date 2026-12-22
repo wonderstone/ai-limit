@@ -1,0 +1,146 @@
+package providers
+
+import (
+	"encoding/json"
+	"maps"
+	"math"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+const (
+	codexBatchesCacheFile = "codex-credit-batches-cache.json"
+	codexBatchesCacheTTL  = 6 * time.Hour
+)
+
+// codexBatchesCache keeps the last live remaining_balance batches so a
+// transient batch-detail failure does not drop the expiry inventory.
+type codexBatchesCache struct {
+	AccountID string  `json:"account_id"`
+	Observed  string  `json:"observed_at"`
+	Balance   float64 `json:"balance"`
+	Batches   []Data  `json:"batches"`
+}
+
+func validBalance(v float64) bool {
+	return v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+// saveCodexBatchesCache writes an atomic 0600 file (CreateTemp is 0600).
+func saveCodexBatchesCache(dir string, cache codexBatchesCache) {
+	if dir == "" || os.MkdirAll(dir, 0700) != nil {
+		return
+	}
+	f, err := os.CreateTemp(dir, ".codex-credit-batches.*.tmp")
+	if err != nil {
+		return
+	}
+	defer os.Remove(f.Name())
+	err = json.NewEncoder(f).Encode(cache)
+	if closeErr := f.Close(); err == nil && closeErr == nil {
+		_ = os.Rename(f.Name(), filepath.Join(dir, codexBatchesCacheFile))
+	}
+}
+
+func loadCodexBatchesCache(dir string) (codexBatchesCache, bool) {
+	var cache codexBatchesCache
+	path := filepath.Join(dir, codexBatchesCacheFile)
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return cache, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return cache, false
+	}
+	defer f.Close()
+	b, err := readBounded(f, 1<<20)
+	if err != nil || json.Unmarshal(b, &cache) != nil || cache.Batches == nil {
+		return codexBatchesCache{}, false
+	}
+	return cache, true
+}
+
+// storeCodexBatches persists live batches. It is a no-op for read-only
+// consumers or an invalid balance.
+func storeCodexBatches(s Session, id, observed string, enriched Data) {
+	if s.CacheDir == "" || s.CacheReadOnly {
+		return
+	}
+	bal, ok := number(enriched["balance"])
+	if !ok || !validBalance(bal) {
+		return
+	}
+	rows := arr(enriched["batches"])
+	batches := make([]Data, 0, len(rows))
+	for _, v := range rows {
+		if row := obj(v); row != nil {
+			batches = append(batches, row)
+		}
+	}
+	saveCodexBatchesCache(s.CacheDir, codexBatchesCache{AccountID: id, Observed: observed, Balance: bal, Batches: batches})
+}
+
+// cachedCodexCredits re-derives batches from the last live observation.
+// Every check fails closed (nil): base credits then carry no batches rather
+// than stale or wrong ones. Spending since the observation is deducted from
+// the earliest-expiring batch first.
+func cachedCodexCredits(credits Data, dir, id string, now time.Time) Data {
+	if credits == nil || dir == "" || id == "" {
+		return nil
+	}
+	cache, ok := loadCodexBatchesCache(dir)
+	if !ok || cache.AccountID != id {
+		return nil
+	}
+	obs, err := time.Parse(time.RFC3339Nano, cache.Observed)
+	if err != nil || obs.IsZero() || obs.After(now.Add(5*time.Second)) || now.Sub(obs) > codexBatchesCacheTTL {
+		return nil
+	}
+	liveBal, ok := number(credits["balance"])
+	if !ok || !validBalance(liveBal) || !validBalance(cache.Balance) || liveBal > cache.Balance+0.01 {
+		return nil // a balance increase means a new grant or top-up
+	}
+	entries := make([]any, len(cache.Batches))
+	for i, b := range cache.Batches {
+		entries[i] = b
+	}
+	var active []creditBatch
+	activeSum := 0.0
+	for _, b := range codexBatches(entries) {
+		if rem := num(b.row["remaining"]); b.expiry.After(now) && rem > 0 {
+			active = append(active, b)
+			activeSum += rem
+		}
+	}
+	if activeSum <= 0 || liveBal > activeSum+0.01 {
+		return nil // cached batches cannot account for the live balance
+	}
+	spent := max(0, activeSum-liveBal)
+	rows := []any{}
+	for _, b := range active {
+		rem := num(b.row["remaining"])
+		if spent > 0 {
+			take := min(rem, spent)
+			rem = decimalRound(rem-take, 6)
+			spent -= take
+		}
+		if rem > 0 {
+			row := maps.Clone(b.row)
+			row["remaining"] = rem
+			rows = append(rows, row)
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	base := maps.Clone(credits)
+	base["batches"] = rows
+	enriched := obj(codexCredits(base, nil, now))
+	if enriched == nil || len(arr(enriched["batches"])) == 0 {
+		return nil
+	}
+	enriched["batches_source"] = "cached"
+	enriched["batches_observed_at"] = cache.Observed
+	return enriched
+}

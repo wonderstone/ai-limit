@@ -21,6 +21,9 @@ import (
 
 // NewLiveRegistry keeps one pair of clients (and their retry caches) per
 // engine. Browser credentials are read again on each uncached probe.
+// codexBridgeBudget bounds the menu bar producer's Codex web chain.
+const codexBridgeBudget = 10 * time.Second
+
 func NewLiveRegistry(c Config) Registry {
 	return newLiveRegistry(c, nil)
 }
@@ -136,8 +139,12 @@ func liveRegistry(c Config, client *http.Client, producer *MenuBridge) Registry 
 	codexWeb := func(ctx context.Context, sessions []providers.Session, policy providers.CodexFallback) (row, string, error) {
 		// Leave time for the local snapshot within both the provider and
 		// aggregate deadlines, even when a request uses shorter budgets.
+		// The background producer is not bound by the aggregate deadline, so
+		// it gets room for the full three-request chain.
 		budget := 2 * time.Second
-		if c.Deadline > 0 {
+		if producer != nil {
+			budget = codexBridgeBudget
+		} else if c.Deadline > 0 {
 			budget = min(budget, c.Deadline/2)
 		}
 		if deadline, ok := ctx.Deadline(); ok {
@@ -157,6 +164,12 @@ func liveRegistry(c Config, client *http.Client, producer *MenuBridge) Registry 
 			if d := codexWidget(o.widget, time.Now()); d != nil {
 				return d, nil
 			}
+		}
+		// Only the menu bar producer writes the batch cache; ai-limitd reads it.
+		sessions = slices.Clone(sessions)
+		for i := range sessions {
+			sessions[i].CacheDir = dir
+			sessions[i].CacheReadOnly = producer == nil
 		}
 		// No app-server or window writes, even for an opt-in HTTP query.
 		safe := providers.CodexFallback{}

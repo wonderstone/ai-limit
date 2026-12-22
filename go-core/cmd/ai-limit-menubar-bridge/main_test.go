@@ -224,6 +224,15 @@ func TestBridgeConfigRaisesCreditsTimeout(t *testing.T) {
 	if engine.DefaultConfig().CreditsTimeout != 7*time.Second {
 		t.Fatal("daemon foreground credits budget changed")
 	}
+	if got := bridgeConfig(engine.DefaultConfig()).ProviderTimeout; got != 10*time.Second {
+		t.Fatalf("default provider timeout = %v, want 10s", got)
+	}
+	if got := bridgeConfig(engine.Config{ProviderTimeout: 12 * time.Second}).ProviderTimeout; got != 12*time.Second {
+		t.Fatalf("longer provider timeout lowered to %v", got)
+	}
+	if engine.DefaultConfig().ProviderTimeout != 5*time.Second {
+		t.Fatal("daemon foreground provider budget changed")
+	}
 	if refreshTimeout < bridgeCreditsTimeout+4*time.Second || refreshTimeout >= 50*time.Second {
 		t.Fatalf("refresh timeout %v does not fit between credits fetch and app timeout", refreshTimeout)
 	}

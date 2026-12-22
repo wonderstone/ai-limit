@@ -197,7 +197,17 @@ func (c *Client) Codex(ctx context.Context, s Session) (Data, error) {
 		b, err := c.request(sub, "GET", origin+"/backend-api/accounts/"+id+"/remaining_balance", h, nil, 256<<10)
 		var balance Data
 		if err == nil && json.Unmarshal(b, &balance) == nil && balance != nil {
-			out["credits"] = codexCredits(credits, balance, now)
+			enriched := obj(codexCredits(credits, balance, now))
+			if enriched != nil && len(arr(enriched["batches"])) > 0 {
+				obs := now.UTC().Format(time.RFC3339Nano)
+				enriched["batches_source"] = "live"
+				enriched["batches_observed_at"] = obs
+				storeCodexBatches(s, id, obs, enriched)
+			}
+			out["credits"] = enriched
+		} else if cached := cachedCodexCredits(credits, s.CacheDir, id, now); cached != nil {
+			// Local only, so it still runs after the request context expired.
+			out["credits"] = cached
 		}
 	}
 	return out, nil

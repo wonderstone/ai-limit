@@ -60,9 +60,16 @@ const bridgeCreditsTimeout = 35 * time.Second
 // atomic write, while staying well under the app's own bridge timeout.
 const refreshTimeout = 40 * time.Second
 
+// bridgeProviderTimeout fits the three sequential Codex web requests,
+// including remaining_balance batch details; ai-limitd keeps 5s.
+const bridgeProviderTimeout = 10 * time.Second
+
 func bridgeConfig(cfg engine.Config) engine.Config {
 	if cfg.CreditsTimeout < bridgeCreditsTimeout {
 		cfg.CreditsTimeout = bridgeCreditsTimeout
+	}
+	if cfg.ProviderTimeout < bridgeProviderTimeout {
+		cfg.ProviderTimeout = bridgeProviderTimeout
 	}
 	return cfg
 }
