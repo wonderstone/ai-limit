@@ -39,10 +39,13 @@ type MenuProfile struct {
 }
 
 type MenuBridge struct {
-	input MenuInput
-	reg   Registry
-	path  string
-	pages store.Pages
+	// refresh serializes Refresh: input is private per call and must never be
+	// visible to another call's collectors, and publish is read-modify-write.
+	refresh sync.Mutex
+	input   MenuInput
+	reg     Registry
+	path    string
+	pages   store.Pages
 }
 
 func NewMenuBridge(c Config) *MenuBridge {
@@ -214,6 +217,8 @@ func (b *MenuBridge) RefreshPages(ctx context.Context) map[string]bool {
 // network probes concurrently. No cached row passes through the HTTP engine
 // and back into this producer as a newly observed value.
 func (b *MenuBridge) Refresh(ctx context.Context, in MenuInput) error {
+	b.refresh.Lock()
+	defer b.refresh.Unlock()
 	b.input = in
 	defer func() { b.input = MenuInput{} }()
 	var wg sync.WaitGroup

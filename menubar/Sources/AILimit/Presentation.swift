@@ -29,23 +29,31 @@ struct Labels {
         ) ?? value?.string
     }
 
+    /// `yyyy-MM-dd` in the current time zone; non-date strings pass through unchanged.
     func day(_ value: JSONValue?) -> String? {
         guard let date = value?.date else { return value?.string }
-        return Self.format(date, "yyyy-MM-dd")
+        let parts = Self.components(date)
+        return "\(Self.pad(parts.year, 4))-\(Self.pad(parts.month, 2))-\(Self.pad(parts.day, 2))"
     }
 
+    /// `MM/dd HH:mm` (24-hour) in the current time zone.
     func compactDate(_ value: JSONValue?) -> String? {
         guard let date = value?.date else { return nil }
-        return Self.format(date, "MM/dd HH:mm")
+        let parts = Self.components(date)
+        return "\(Self.pad(parts.month, 2))/\(Self.pad(parts.day, 2)) \(Self.pad(parts.hour, 2)):\(Self.pad(parts.minute, 2))"
     }
 
-    private static func format(_ date: Date, _ pattern: String) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = .current
-        formatter.dateFormat = pattern
-        return formatter.string(from: date)
+    /// Immutable Sendable calendar shared across threads; no per-row `DateFormatter`.
+    private static let gregorian = Calendar(identifier: .gregorian)
+
+    private static func components(_ date: Date) -> DateComponents {
+        // Time zone is read per call so a system time-zone change is honoured like before.
+        gregorian.dateComponents(in: .current, from: date)
+    }
+
+    private static func pad(_ value: Int?, _ width: Int) -> String {
+        let digits = String(value ?? 0)
+        return digits.count >= width ? digits : String(repeating: "0", count: width - digits.count) + digits
     }
 
     private var locale: Locale {
