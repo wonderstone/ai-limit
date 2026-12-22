@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-22 16:47 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-22 16:59 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-`#42`（OpenAI API 额度双机超时误报未登录修复）已落地并随 `0.4.11 (404)` 准备双机发版（`e5c05ec`，看板 42/42 全部完成）：① 将 `go-core/internal/credits/api.go` `openAI()` 截止时间与 `go-core/cmd/ai-limit-menubar-bridge/main.go` 后台桥接 `CreditsTimeout` 放宽至 `15s`（单轮 `22s`），覆盖 OpenAI `credit_grants` 实测 `6.5s–10s` 耗时，同时保留 `ai-limitd` 前台 `7s` 预算不拖慢 `/v1/quota`；② `go-core/internal/engine/menu_bridge.go` 新增 `keptCredit` 在瞬态失败时保留 `600s` 内同账号/同组织的新鲜 `ok` 快照（绝不掩盖认证过期、撤回授权或错绑），消除 `ai-limitd` 误报 `platform_session_unavailable`。Claude 实现 + Copilot BYOK（OpenAI 赠金 gpt-5.4）首轮生产复审 **`PASS | blocking: 0`**，`ai-limit-gate` 5/5 + Go `-race` + Swift 102 测全绿。
+`#42`–`#43`（OpenAI API 额度双机超时误报未登录修复）已落地并随 `0.4.12 (405)` 准备双机发版（`68b7a70`，看板 43/43 全部完成）：① 实测 OpenAI `credit_grants` 当前耗时 `25.55s–30.23s`，将 `go-core/internal/credits/api.go`（`Fetch`/`openAI`）与 `go-core/cmd/ai-limit-menubar-bridge/main.go` 后台超时链放宽至 `35s` / `40s`、`menubar/Sources/AILimit/BrowserBridge.swift` 放宽至 `50s`，同时严格守住 `ai-limitd` 前台 `7s` 预算不拖慢 `/v1/quota`；② `go-core/internal/engine/menu_bridge.go` `keptCredit` 在瞬态失败时保留 `600s` 内同账号/同组织的新鲜 `ok` 快照（绝不掩盖认证过期、撤回授权或错绑），消除 `platform_session_unavailable` 误报。Claude 实现 + Copilot BYOK（OpenAI 赠金 gpt-5.4）首轮生产复审 **`PASS | blocking: 0`**，`ai-limit-gate` 5/5 + Go `-race` + Swift 102 测全绿。
 
 ## 当前目标
 
