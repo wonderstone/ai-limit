@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-22 14:44 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-22 16:03 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-`#38` 已双机上线（`62058c7` / `0.4.9 (402)`，看板 38/38 全部完成）：① 新增 `ops-console` 路由快照漂移保护（`RoutingSummary.driftThreshold = 15.0`），当 `ai-limit` 60s 实时剩余与 5 分钟 `ops-console` 快照偏差 `≥15%`（如刚重置 `1% → 100%`）时，卡片角标改显 `路由同步中`、次级子桶显 `<label> · 同步中`、顶栏恢复 `主力 [auto→]<Name> (同步中)`，彻底消除「100% 卡片顶着 -4.6% 省用」打架；② `DashboardView.drawBlock` 按 section 收紧百分比环行留白（`54/26 → 38/22` 省出 20pt，保同区环竖直对齐），Mac mini `626pt` 保存窗宽下 `Claude + GPT · Weekly ↻ 12/28 14:57` 稳显不丢；③ 已把 Grok `1%` 烧完窗口 `+1.0%` 与 5 分钟滞后观察反馈给 `air-antigravity-gj`（`gjd-20261222T013714Z-fb9e01`）。Claude 实现 + Copilot BYOK（`openai-api/gpt-5.4`）首轮复审 **`PASS | blocking: 0`**，`ai-limit-gate` 5/5 + Go 14 包 `-race` + Swift 58 测 `-warnings-as-errors` 全绿，Air / Mini 双机 `/health` 均为 `0.4.9 (402) ready` 且 `widget_bridge.healthy = true`（11/11 fresh）。
+C 路代码质量冲刺 `#39`–`#41` 已落地并随 `0.4.10 (403)` 准备双机发版（`fb3b7fb`，看板 41/41 全部完成）：① `#39` 加固 `menubar/Sources/AILimit/BrowserBridge.swift`（`Darwin.poll` 单调时钟有界超时 + 非阻塞写 + `F_SETNOSIGPIPE` + 父端多余 FD 关闭 + `SIGTERM`/`SIGKILL` 回收防僵尸 + `O_NOFOLLOW` 绑定读取），行覆盖 `0.0% → 65.9%`（6 测全绿）；② `#40` 补齐 `go-core/internal/engine`（`80.8% → 90.4%`）与 `go-core/internal/server`（`83.6% → 100.0%`）覆盖与 `-race` 并发压测，实战抓出并修复 `MenuBridge.Refresh` 并发下 14 处 DATA RACE 与私有 cookie 串号隐患；③ `#41` 消除 `menubar/Sources/AILimit/Presentation.swift` 每行 `DateFormatter` 分配，`Presentation.swift` 达 `99.05%`、`CookieExport.swift` 达 `77.53%`。三路 Claude 实现 + Copilot BYOK（OpenAI 赠金 gpt-5.4）首轮生产复审 **`PASS | blocking: 0`**，`ai-limit-gate` 5/5 + Go 14 包 `-race` + Swift 102 测（`-warnings-as-errors`，`816.0 / 850 pt`）全绿。
 
 ## 当前目标
 
