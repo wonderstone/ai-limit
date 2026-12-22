@@ -573,7 +573,13 @@ func runningHubExpiryIsVisibleInBalancesAndUrgentAlerts(language: String, scenar
     defer { defaults.removePersistentDomain(forName: suite) }
     var prefs = Preferences(defaults: defaults, home: home)
     prefs.language = "zh"
-    let quota = try JSONDecoder().decode(Quota.self, from: Data(dashboardFixture.utf8))
+    // Live Antigravity weekly buckets agree with this ops snapshot (99% / 69%), so no drift guard kicks in.
+    let agreeing = dashboardFixture
+        .replacingOccurrences(of: #""Gemini Models","window":"weekly","remaining_percent":92"#,
+                              with: #""Gemini Models","window":"weekly","remaining_percent":69"#)
+        .replacingOccurrences(of: #""Claude and GPT models","window":"weekly","remaining_percent":0"#,
+                              with: #""Claude and GPT models","window":"weekly","remaining_percent":99"#)
+    let quota = try JSONDecoder().decode(Quota.self, from: Data(agreeing.utf8))
     let content = DashboardContent(quota: quota, preferences: prefs, routing: claudeActive)
     let googleCard = content.columns[0][0]
     #expect(googleCard.badge?.text == "自动主力·Claude+GPT · -0.9% · 168h")
@@ -661,6 +667,103 @@ func runningHubExpiryIsVisibleInBalancesAndUrgentAlerts(language: String, scenar
     }}
     """)
     #expect(mismatchedKey.secondaryBucketBadge("google", zh) == nil)
+}
+
+@Test func routingDriftGuardReplacesStaleBadgesAndRestoresResetPrimary() throws {
+    let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let routingDir = home.appending(path: ".global-jade/ops-console")
+    try FileManager.default.createDirectory(at: routingDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: home) }
+
+    func load(_ json: String) throws -> RoutingSummary {
+        try Data(json.utf8).write(to: routingDir.appending(path: "state.json"))
+        return RoutingSummary.load(home: home, now: Date(timeIntervalSince1970: 100000))
+    }
+    func state(mode: String) -> String {
+        """
+        {"generated_ts":100000,"resources":{
+          "primary_dev":"claude","primary_dev_available":false,"primary_dev_mode":"\(mode)",
+          "delegate_ranking":["codex","google","grok"],
+          "self_budget":{"claude":{"mode":"lean"}},
+          "providers":[
+            {"provider":"claude","remaining_percent":1,"surplus_percent":-4.6,"hours_to_reset":32},
+            {"provider":"codex","remaining_percent":58,"surplus_percent":-2.5,"hours_to_reset":100},
+            {"provider":"grok","remaining_percent":10,"surplus_percent":-20.7,"hours_to_reset":12},
+            {"provider":"google","remaining_percent":64,"surplus_percent":1.2,"hours_to_reset":90,
+             "active_bucket":"gemini","active_bucket_label":"Gemini",
+             "sub_buckets":{
+               "claude_gpt":{"label":"Claude+GPT","remaining_percent":1,"surplus_percent":-30,"hours_to_reset":20,"mode":"dispatch_only"},
+               "gemini":{"label":"Gemini","remaining_percent":64,"surplus_percent":1.2,"hours_to_reset":90,"mode":"normal"}
+             }}
+          ]
+        }}
+        """
+    }
+    func live(claude: Double) -> Quota {
+        Quota(providers: [
+            "claude": ["plan": .string("Ultra"), "7d_left": .number(claude)],
+            "codex": ["7d_left": .number(57)],
+            "grok": ["summary": .object(["remaining_percent": .number(90)])],
+            "google": ["buckets": .array([
+                .object(["group_display_name": .string("Gemini Models"), "window": .string("weekly"),
+                         "remaining_percent": .number(64)]),
+                .object(["group_display_name": .string("Claude and GPT models"), "window": .string("weekly"),
+                         "remaining_percent": .number(100)]),
+            ])],
+        ], apiCredits: .init(providers: [:]), generatedAt: nil)
+    }
+
+    let zh = Labels(language: "zh")
+    let en = Labels(language: "en")
+    let manual = try load(state(mode: "manual"))
+    let reset = live(claude: 100)
+
+    // liveQuota == nil keeps the exact pre-guard output.
+    #expect(manual.baseSummary(zh) == "⚡ 委派 Codex (-2.5%) > Google/Gemini (+1.2%) > Grok (-20.7%)")
+    #expect(manual.dashboardBadge("claude", zh)?.text == "省用 · -4.6% · 32h")
+    #expect(manual.secondaryBucketBadge("google", zh)?.text == "Claude+GPT·禁派 · -30.0% · 20h")
+
+    // Claude reset 1% -> 100%: primary comes back as syncing, stale delegates read syncing too.
+    #expect(manual.baseSummary(zh, liveQuota: reset)
+            == "⚡ 主力 Claude (同步中) · 委派 Codex (-2.5%) > Google/Gemini (+1.2%) > Grok (同步中)")
+    #expect(manual.summary(en, liveQuota: reset)
+            == "⚡ Primary Claude (syncing) · Delegate Codex (-2.5%) > Google/Gemini (+1.2%) > Grok (syncing)")
+    let auto = try load(state(mode: "auto"))
+    #expect(auto.baseSummary(zh, liveQuota: reset)?.hasPrefix("⚡ 主力 auto→Claude (同步中) · ") == true)
+
+    let syncing = try #require(manual.dashboardBadge("claude", zh, liveQuota: reset))
+    #expect(syncing.text == "路由同步中")
+    #expect(syncing.color == 0xa1a1aa)
+    #expect(manual.dashboardBadge("claude", en, liveQuota: reset)?.text == "Syncing routing…")
+    #expect(manual.dashboardBadge("grok", zh, liveQuota: reset)?.text == "路由同步中")
+
+    // Within the threshold (live 57% vs ops 58%) the routing badge is unchanged.
+    let codex = try #require(manual.dashboardBadge("codex", zh, liveQuota: reset))
+    #expect(codex.text == "委派#1 · -2.5% · 100h")
+    #expect(codex.color == manual.dashboardBadge("codex", zh)?.color)
+    #expect(manual.dashboardBadge("google", zh, liveQuota: reset)?.text == manual.dashboardBadge("google", zh)?.text)
+
+    // Google secondary sub-bucket: ops 1% vs live Claude+GPT weekly 100%.
+    let secondary = try #require(manual.secondaryBucketBadge("google", zh, liveQuota: reset))
+    #expect(secondary.text == "Claude+GPT · 同步中")
+    #expect(secondary.color == 0xa1a1aa)
+    #expect(manual.secondaryBucketBadge("google", en, liveQuota: reset)?.text == "Claude+GPT · Syncing…")
+
+    // A recovery that is still below the floor does not resurrect the primary.
+    #expect(manual.baseSummary(zh, liveQuota: live(claude: 12))?.hasPrefix("⚡ 委派 ") == true)
+
+    // Dashboard cards: plan prefix is kept, the stale lean/surplus text is not.
+    let suite = "AILimitTests.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var prefs = Preferences(defaults: defaults, home: home)
+    prefs.language = "zh"
+    let content = DashboardContent(quota: reset, preferences: prefs, routing: manual)
+    let claudeCard = try #require(content.columns[1].first { $0.title == "Claude" })
+    #expect(claudeCard.badge?.text == "Ultra  /  路由同步中")
+    #expect(content.columns[0][0].sections[0].badge?.text == "Claude+GPT · 同步中")
+    let openAI = try #require(content.columns[1].first { $0.title == "OpenAI" })
+    #expect(openAI.badge?.text == "委派#1 · -2.5% · 100h")
 }
 
 @MainActor
@@ -807,8 +910,17 @@ func apiCreditExpiriesAndCompactResetTimesRenderVisiblyAcrossProviders(language:
 
         // 4. Antigravity Claude + GPT Weekly keeps reset time via compact fallback + full tooltip
         let agField = try #require(texts.first { $0.stringValue.hasPrefix("Claude + GPT · Weekly") })
-        #expect(agField.stringValue.contains("↻ \(agCompact)"))
+        #expect(agField.stringValue.contains("↻"))
+        #expect(agField.stringValue.contains(agFull) || agField.stringValue.contains(agCompact))
         #expect(agField.toolTip?.contains(agFull) == true)
+
+        // 4b. Mac mini saved frame (626pt): the tight percent ring column keeps the compact reset visible.
+        scroll.setFrameSize(NSSize(width: 626, height: DashboardSurface.defaultSize.height))
+        scroll.layoutSubtreeIfNeeded()
+        let narrowAG = try #require(fields(in: document).first { $0.stringValue.hasPrefix("Claude + GPT · Weekly") })
+        #expect(narrowAG.stringValue.contains("↻ \(agCompact)"))
+        #expect(narrowAG.frame.width >= ceil(narrowAG.fittingSize.width))
+        #expect(narrowAG.toolTip?.contains(agFull) == true)
 
         // 5. Fallback behavior without grants list: single-bucket inline vs ambiguous multi-bucket expiringRow + urgent alert
         var fallbackCredits = credits

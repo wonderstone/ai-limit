@@ -243,8 +243,15 @@ private final class DashboardCanvas: DashboardBox {
                 }
             }
 
+            // Percent-only ring sections use a tight value column; one wide value (e.g. "Unlimited")
+            // widens the whole section so its rings stay aligned.
+            let wideRing = section.rows.contains {
+                $0.ring && ceil(label($0.value, size: 11, weight: .bold).fittingSize.width) > 38
+            }
+            let ringValueWidth: CGFloat = wideRing ? 54 : 38
+            let ringGap: CGFloat = wideRing ? 26 : 22
             for row in section.rows {
-                rowTop += drawRow(row, y: rowTop, width: inner, in: body)
+                rowTop += drawRow(row, y: rowTop, width: inner, ringValueWidth: ringValueWidth, ringGap: ringGap, in: body)
             }
             if let notice = section.notice {
                 let pillWidth: CGFloat = section.signIn == nil ? 0 : 64
@@ -389,7 +396,8 @@ private final class DashboardCanvas: DashboardBox {
         return top
     }
 
-    private func drawRow(_ row: DashboardContent.Row, y: CGFloat, width: CGFloat, in body: NSView) -> CGFloat {
+    private func drawRow(_ row: DashboardContent.Row, y: CGFloat, width: CGFloat,
+                         ringValueWidth: CGFloat, ringGap: CGFloat, in body: NSView) -> CGFloat {
         if row.freshness {
             text("\(row.title) · \(row.value)", NSRect(x: 0, y: y, width: width, height: 16),
                  size: 10, weight: .medium, color: row.color, in: body)
@@ -398,9 +406,9 @@ private final class DashboardCanvas: DashboardBox {
 
         // Label, ring and value share the middle line of this slot.
         let height: CGFloat = row.ring ? 22 : 20
-        let valueWidth: CGFloat = row.ring ? 54 : min(106, width * 0.40)
+        let valueWidth: CGFloat = row.ring ? ringValueWidth : min(106, width * 0.40)
         let valueX = width - valueWidth
-        let ringX = valueX - 26
+        let ringX = valueX - ringGap
         let labelWidth = (row.ring ? ringX : valueX) - 8
         let name = text(row.title, NSRect(x: 0, y: y, width: labelWidth, height: height),
                         size: 10, weight: row.urgent ? .medium : .regular,

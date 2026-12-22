@@ -186,7 +186,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             : status
         dashboard?.title = ["AI Limit", version.map { "v\($0)" }].compactMap { $0 }.joined(separator: " ")
         dashboardSurface.update(content, labels: labels, version: badge,
-                                routing: routing.baseSummary(labels),
+                                routing: routing.baseSummary(labels, liveQuota: quota),
                                 routingByok: routing.byokSummary(labels),
                                 status: message, actions: [refreshButton, settingsButton], emptyAction: install,
                                 open: { NSWorkspace.shared.open($0) },
@@ -232,7 +232,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let stale = pageFailed || apiUnavailable || presentation.isStale(reading)
         let lines = presentation.provider(provider, reading)
         let active: String? = stale ? labels("Stale", "旧数据")
-            : reading.text("plan_label") ?? reading.text("plan") ?? routing.dashboardBadge(provider.rawValue, labels)?.text
+            : reading.text("plan_label") ?? reading.text("plan") ?? routing.dashboardBadge(provider.rawValue, labels, liveQuota: quota)?.text
         let note = pageFailed ? pageFailureNote(reading)
             : presentation.note(reading) ?? (lines.isEmpty ? labels("No quota reported", "暂无额度读数") : nil)
         var actions: [NSView] = []

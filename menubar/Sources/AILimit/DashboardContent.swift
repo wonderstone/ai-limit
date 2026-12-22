@@ -188,18 +188,18 @@ struct DashboardContent {
         }
 
         let metered = RoutingSummary.Badge(text: labels("Metered", "按量积分"), color: 0xa1a1aa)
-        let google = family("Google", mint, badge: routing.dashboardBadge("google", labels), sections: [
+        let google = family("Google", mint, badge: routing.dashboardBadge("google", labels, liveQuota: quota), sections: [
             section(.provider(.google), title: "Antigravity", code: "AG",
-                    badge: routing.secondaryBucketBadge("google", labels), rows: builder.antigravity),
+                    badge: routing.secondaryBucketBadge("google", labels, liveQuota: quota), rows: builder.antigravity),
             section(.provider(.gemini), title: "Gemini App", code: "GM",
-                    badge: routing.dashboardBadge("gemini", labels), rows: builder.gemini),
+                    badge: routing.dashboardBadge("gemini", labels, liveQuota: quota), rows: builder.gemini),
             credit(.google, labels("AI Studio · API credits", "AI Studio · API 赠金"), 0x86efac, "GG"),
             section(.provider(.googleFlow), title: "Google Flow", code: "GF", badge: metered, rows: builder.googleFlow),
         ])
 
         let claude = quota?.providers["claude"] ?? [:]
         let plan = preferences.includes(Provider.claude) ? claude.text("plan") : nil
-        var claudeBadge = routing.dashboardBadge("claude", labels)
+        var claudeBadge = routing.dashboardBadge("claude", labels, liveQuota: quota)
         if let plan, plan != "?" {
             claudeBadge = claudeBadge.map { .init(text: "\(plan)  /  \($0.text)", color: $0.color) }
                 ?? .init(text: plan, color: 0xc084fc)
@@ -210,7 +210,7 @@ struct DashboardContent {
             credit(.claude, labels("API credits", "API 额度"), lavender, "CL",
                    spend: spend(["claude", "anthropic"], color: lavender)),
         ])
-        let openAI = family("OpenAI", 0x60a5fa, badge: routing.dashboardBadge("codex", labels), sections: [
+        let openAI = family("OpenAI", 0x60a5fa, badge: routing.dashboardBadge("codex", labels, liveQuota: quota), sections: [
             section(.provider(.codex), title: labels("Codex usage & credits", "Codex 用量与积分"),
                     code: "CX", rows: builder.codex),
             credit(.openai, labels("API credits", "API 额度"), blue, "OA", spend: spend(["openai"], color: blue)),
@@ -279,8 +279,10 @@ struct DashboardContent {
             claudeBlock,
             openAI,
             provider(.copilot, copilot.text("subscription_status") == "free" ? "Copilot Free" : "Copilot",
-                     0x4ade80, "CP", badge: routing.dashboardBadge("copilot", labels), rows: builder.copilot),
-            provider(.grok, "Grok", 0xd4d4d8, "GK", badge: routing.dashboardBadge("grok", labels), rows: builder.grok),
+                     0x4ade80, "CP", badge: routing.dashboardBadge("copilot", labels, liveQuota: quota),
+                     rows: builder.copilot),
+            provider(.grok, "Grok", 0xd4d4d8, "GK", badge: routing.dashboardBadge("grok", labels, liveQuota: quota),
+                     rows: builder.grok),
             apiKeys.map { Block(layout: .keys, title: Provider.llmAPI.name, color: blue, framed: true, sections: [$0]) },
         ]
         columns = [left.compactMap { $0 }, right.compactMap { $0 }]

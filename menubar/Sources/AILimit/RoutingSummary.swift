@@ -93,36 +93,112 @@ struct RoutingSummary {
         return "\(prefix) \(provider)(\(expiry))\(extra)"
     }
 
-    func baseSummary(_ text: Labels) -> String? {
-        let parts = baseSummaryParts(text)
+    func baseSummary(_ text: Labels, liveQuota: Quota? = nil) -> String? {
+        let parts = baseSummaryParts(text, liveQuota: liveQuota)
         return parts.isEmpty ? nil : "⚡ " + parts.joined(separator: " · ")
     }
 
-    func summary(_ text: Labels) -> String? {
-        var parts = baseSummaryParts(text)
+    func summary(_ text: Labels, liveQuota: Quota? = nil) -> String? {
+        var parts = baseSummaryParts(text, liveQuota: liveQuota)
         if let byok = byokSummary(text) { parts.append(byok.text) }
         return parts.isEmpty ? nil : "⚡ " + parts.joined(separator: " · ")
     }
 
-    private func baseSummaryParts(_ text: Labels) -> [String] {
+    private func baseSummaryParts(_ text: Labels, liveQuota: Quota?) -> [String] {
         var parts: [String] = []
-        if let primary {
+        // ops-console polls every few minutes; a primary marked unavailable just before a live reset
+        // stays in the bar as "syncing" instead of silently vanishing.
+        let shown = primary ?? resyncingPrimary(liveQuota)
+        if let shown {
             let prefix = isAuto ? "auto→" : ""
-            parts.append(text("Primary", "主力") + " " + prefix + description(primary, text))
+            parts.append(text("Primary", "主力") + " " + prefix + description(shown, text, liveQuota: liveQuota))
         }
-        let next = eligibleDelegates.prefix(3)
+        let next = eligibleDelegates.filter { $0 != shown }.prefix(3)
         if !next.isEmpty {
-            parts.append(text("Delegate", "委派") + " " + next.map { description($0, text) }.joined(separator: " > "))
+            parts.append(text("Delegate", "委派") + " "
+                + next.map { description($0, text, liveQuota: liveQuota) }.joined(separator: " > "))
         }
         let blocked = providers.keys.sorted().filter { mode($0) == "dispatch_only" }.prefix(2)
         if !blocked.isEmpty {
-            parts.append(text("Blocked", "禁派") + " " + blocked.map { description($0, text) }.joined(separator: ", "))
+            parts.append(text("Blocked", "禁派") + " "
+                + blocked.map { description($0, text, liveQuota: liveQuota) }.joined(separator: ", "))
         }
         return parts
     }
 
-    func dashboardBadge(_ name: String, _ text: Labels) -> Badge? {
+    // MARK: Live-vs-ops drift guard
+
+    /// Live and ops-console remaining percentages this far apart mean the routing snapshot is stale.
+    static let driftThreshold = 15.0
+
+    /// Live weekly remaining percentage from the 60s quota reading; `bucket` selects a Google sub-bucket.
+    static func liveRemaining(_ name: String, bucket: String? = nil, in quota: Quota?) -> Double? {
+        guard let quota else { return nil }
+        let reading = quota.providers[name] ?? [:]
+        switch name {
+        case "claude":
+            return reading.number("7d_left")
+        case "codex":
+            return reading.object("weekly").number("remaining_percent") ?? reading.number("7d_left")
+        case "grok", "copilot":
+            return reading.object("summary").number("remaining_percent") ?? reading.number("remaining_percent")
+        case "gemini":
+            return reading.list("buckets").first { $0.text("window") == "weekly" }?.number("remaining_percent")
+                ?? reading.object("summary").number("remaining_percent")
+        case "google":
+            let group: String? = switch bucket?.lowercased() {
+            case "gemini": "gemini"
+            case "claude_gpt": "claude"
+            default: nil
+            }
+            guard let group else { return nil }
+            return reading.list("buckets").first {
+                let key = ($0.text("group_display_name") ?? $0.text("bucket_id") ?? "").lowercased()
+                return key.contains(group) && $0.text("window") == "weekly"
+            }?.number("remaining_percent")
+        default:
+            return nil
+        }
+    }
+
+    /// Signed live-minus-ops gap when both readings exist and differ by at least the threshold.
+    private func drift(_ name: String, liveQuota: Quota?) -> Double? {
+        guard let liveQuota, let provider = providers[name] else { return nil }
+        let ops: Double?
+        let live: Double?
+        if name == "google" {
+            guard let active = provider.text("active_bucket")?.lowercased(), !active.isEmpty else { return nil }
+            ops = activeSubBucket(provider)?.number("remaining_percent") ?? provider.number("remaining_percent")
+            live = Self.liveRemaining(name, bucket: active, in: liveQuota)
+        } else {
+            ops = provider.number("remaining_percent")
+            live = Self.liveRemaining(name, in: liveQuota)
+        }
+        return Self.gap(live: live, ops: ops)
+    }
+
+    private static func gap(live: Double?, ops: Double?) -> Double? {
+        guard let live, let ops, abs(live - ops) >= driftThreshold else { return nil }
+        return live - ops
+    }
+
+    /// The configured primary that ops-console marked unavailable but whose live quota has since recovered.
+    private func resyncingPrimary(_ liveQuota: Quota?) -> String? {
+        guard case .bool(false) = resources["primary_dev_available"],
+              let name = resources.text("primary_dev")?.lowercased(),
+              let gap = drift(name, liveQuota: liveQuota), gap > 0,
+              let live = name == "google"
+                ? Self.liveRemaining(name, bucket: providers[name]?.text("active_bucket"), in: liveQuota)
+                : Self.liveRemaining(name, in: liveQuota),
+              live >= Self.driftThreshold else { return nil }
+        return name
+    }
+
+    func dashboardBadge(_ name: String, _ text: Labels, liveQuota: Quota? = nil) -> Badge? {
         guard let provider = providers[name] else { return nil }
+        if provider.text("tier_label") != "metered_credits", drift(name, liveQuota: liveQuota) != nil {
+            return Badge(text: text("Syncing routing…", "路由同步中"), color: 0xa1a1aa)
+        }
         if provider.text("tier_label") == "metered_credits" {
             return Badge(text: text("Metered", "按量积分"), color: 0xa1a1aa)
         }
@@ -166,7 +242,7 @@ struct RoutingSummary {
         return Badge(text: parts.joined(separator: " · "), color: color)
     }
 
-    func secondaryBucketBadge(_ name: String, _ text: Labels) -> Badge? {
+    func secondaryBucketBadge(_ name: String, _ text: Labels, liveQuota: Quota? = nil) -> Badge? {
         guard let provider = providers[name],
               let active = provider.text("active_bucket")?.lowercased(), !active.isEmpty else { return nil }
         let buckets = provider.object("sub_buckets")
@@ -176,6 +252,10 @@ struct RoutingSummary {
         let bucket = buckets.object(key)
         guard !bucket.isEmpty else { return nil }
         let label = bucket.text("label") ?? (key == "claude_gpt" ? "Claude+GPT" : key == "gemini" ? "Gemini" : key)
+        if Self.gap(live: Self.liveRemaining(name, bucket: key, in: liveQuota),
+                    ops: bucket.number("remaining_percent")) != nil {
+            return Badge(text: "\(label) · \(text("Syncing…", "同步中"))", color: 0xa1a1aa)
+        }
         let bucketMode = bucket.text("mode")?.lowercased()
         let blocked = bucketMode == "dispatch_only"
         let lean = bucketMode == "lean"
@@ -208,7 +288,7 @@ struct RoutingSummary {
         return bucket.isEmpty ? nil : bucket
     }
 
-    private func description(_ name: String, _ text: Labels) -> String {
+    private func description(_ name: String, _ text: Labels, liveQuota: Quota?) -> String {
         let base: String = switch name {
         case "google": "Google"
         case "claude": "Claude"
@@ -218,6 +298,7 @@ struct RoutingSummary {
         }
         let item = providers[name] ?? [:]
         let title = item.text("active_bucket_label").flatMap { $0.isEmpty ? nil : "\(base)/\($0)" } ?? base
+        if drift(name, liveQuota: liveQuota) != nil { return "\(title) (\(text("syncing", "同步中")))" }
         if activeSubBucket(item)?.flag("idle_full") == true {
             if let amount = item.number("remaining_percent") { return "\(title) (\(text.number(amount))%)" }
             return title
