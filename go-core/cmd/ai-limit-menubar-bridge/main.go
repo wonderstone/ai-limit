@@ -54,11 +54,11 @@ type refresher interface {
 
 // bridgeCreditsTimeout lets the background producer wait for slow billing
 // endpoints; the daemon keeps its own shorter foreground budget.
-const bridgeCreditsTimeout = 15 * time.Second
+const bridgeCreditsTimeout = 35 * time.Second
 
 // refreshTimeout leaves room for a full credit fetch plus local reads and the
 // atomic write, while staying well under the app's own bridge timeout.
-const refreshTimeout = 22 * time.Second
+const refreshTimeout = 40 * time.Second
 
 func bridgeConfig(cfg engine.Config) engine.Config {
 	if cfg.CreditsTimeout < bridgeCreditsTimeout {

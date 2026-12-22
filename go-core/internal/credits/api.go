@@ -304,7 +304,7 @@ func (c *Client) Fetch(ctx context.Context, b Binding, s Session, force bool) Da
 		c.mu.Unlock()
 		return base(b, start, "error", "account_mismatch", "mismatch")
 	}
-	ctx, cancel := c.deadline(ctx, 15*time.Second)
+	ctx, cancel := c.deadline(ctx, 35*time.Second)
 	defer cancel()
 	c.mu.Lock()
 	e, exists := c.cache[b]
@@ -435,9 +435,9 @@ func (c *Client) openAI(ctx context.Context, b Binding, s Session) (Data, string
 	if s.OrgID != b.OrgID {
 		return nil, "account_mismatch"
 	}
-	// credit_grants alone can take 6-10s; Client.Timeout still caps the
+	// credit_grants alone can take 25-30s; Client.Timeout still caps the
 	// daemon's foreground path below its /v1/quota deadline.
-	ctx, cancel := c.deadline(ctx, 15*time.Second)
+	ctx, cancel := c.deadline(ctx, 35*time.Second)
 	defer cancel()
 	const root = "https://api.openai.com/v1/dashboard"
 	const origin = "https://platform.openai.com"

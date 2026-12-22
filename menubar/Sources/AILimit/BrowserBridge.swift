@@ -61,7 +61,7 @@ actor BrowserBridge {
         self.init(bundleURL: bundleURL,
                   requireInstalledBundle: true,
                   executableURL: bundleURL.appending(path: "Contents/Helpers/ai-limit-menubar-bridge"),
-                  readTimeout: 45.0,
+                  readTimeout: 50.0,
                   configDirectory: nil,
                   profileProvider: BrowserBridge.liveProfiles,
                   scheduledExport: CookieExport.runScheduled)

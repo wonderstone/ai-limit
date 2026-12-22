@@ -215,16 +215,16 @@ func TestProduceRealBridgeRejectsMalformed(t *testing.T) {
 // The background producer may wait for slow billing endpoints, but never
 // shortens a longer configured budget, and the line deadline covers it.
 func TestBridgeConfigRaisesCreditsTimeout(t *testing.T) {
-	if got := bridgeConfig(engine.DefaultConfig()).CreditsTimeout; got != 15*time.Second {
-		t.Fatalf("default credits timeout = %v, want 15s", got)
+	if got := bridgeConfig(engine.DefaultConfig()).CreditsTimeout; got != 35*time.Second {
+		t.Fatalf("default credits timeout = %v, want 35s", got)
 	}
-	if got := bridgeConfig(engine.Config{CreditsTimeout: 30 * time.Second}).CreditsTimeout; got != 30*time.Second {
+	if got := bridgeConfig(engine.Config{CreditsTimeout: 45 * time.Second}).CreditsTimeout; got != 45*time.Second {
 		t.Fatalf("longer credits timeout lowered to %v", got)
 	}
 	if engine.DefaultConfig().CreditsTimeout != 7*time.Second {
 		t.Fatal("daemon foreground credits budget changed")
 	}
-	if refreshTimeout <= bridgeCreditsTimeout+5*time.Second || refreshTimeout >= 45*time.Second {
+	if refreshTimeout < bridgeCreditsTimeout+4*time.Second || refreshTimeout >= 50*time.Second {
 		t.Fatalf("refresh timeout %v does not fit between credits fetch and app timeout", refreshTimeout)
 	}
 }

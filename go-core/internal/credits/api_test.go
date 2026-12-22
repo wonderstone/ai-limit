@@ -390,7 +390,7 @@ func TestOpenAIDeadlineFollowsClientTimeout(t *testing.T) {
 		timeout  time.Duration
 		min, max time.Duration
 	}{
-		{15 * time.Second, 10 * time.Second, 15 * time.Second},
+		{35 * time.Second, 30 * time.Second, 35 * time.Second},
 		{7 * time.Second, 5 * time.Second, 7 * time.Second},
 	} {
 		var calls atomic.Int32
