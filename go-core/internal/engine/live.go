@@ -366,7 +366,7 @@ func liveRegistry(c Config, client *http.Client, producer *MenuBridge) Registry 
 		}
 		return records, nil
 	})
-	return Registry{Providers: p, Credits: billing, CodexBatchInvalidated: u.CodexBatchInvalidated}
+	return Registry{Providers: p, Credits: billing, CodexBatchInvalidated: u.CodexBatchInvalidated, CodexLocalBatchInvalidated: u.CodexLocalBatchInvalidated}
 }
 
 func copilotCLIAuth(ctx context.Context, env map[string]string) map[string]string {

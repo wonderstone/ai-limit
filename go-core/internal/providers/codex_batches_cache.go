@@ -88,8 +88,9 @@ func (c *Client) storeCodexBatches(s Session, id, observed string, enriched Data
 
 // clearCodexBatchesCache runs after an authoritative live empty or zero
 // balance, so a later transient failure cannot resurrect old batches. The
-// in-memory watermark is always recorded; only the cache owner deletes the
-// shared file.
+// in-memory watermark is always recorded; only the writable cache owner
+// deletes the shared file, and never when it holds another account's
+// inventory (that account's recovery file is not ours to drop).
 func (c *Client) clearCodexBatchesCache(s Session, id string, now time.Time) {
 	c.codexMu.Lock()
 	if c.codexInvalidated == nil {
@@ -102,7 +103,11 @@ func (c *Client) clearCodexBatchesCache(s Session, id string, now time.Time) {
 	if s.CacheDir == "" || s.CacheReadOnly {
 		return
 	}
-	// A missing file is already the wanted state; other errors are best effort.
+	if cache, ok := loadCodexBatchesCache(s.CacheDir); ok && cache.AccountID != "" && cache.AccountID != id {
+		return
+	}
+	// Same account, unscoped, or corrupt: remove. A missing file is already
+	// the wanted state; other errors are best effort.
 	_ = os.Remove(filepath.Join(s.CacheDir, codexBatchesCacheFile))
 }
 
@@ -153,19 +158,32 @@ func (c *Client) noteCodexBatchOrigin(obs time.Time, id string, now time.Time) {
 }
 
 // CodexBatchInvalidated reports whether a cached batch observation at obs
-// is at or older than an authoritative empty/zero credit observation on
-// this client. Engine caches use it so a row assembled before the
-// invalidation cannot keep serving the older inventory. When this client
-// served that observation, only its own account's watermark applies, so
-// another account's empty read cannot strip it; an unknown observation
-// (widget snapshot, disk payload) is checked against every account.
+// is at or older than an authoritative empty/zero credit observation for
+// any account on this client. It never consults local provenance, so it is
+// the safe check for rows without verified local origin (widget snapshots,
+// disk payloads): such a row may share its timestamp with another
+// account's locally served batches.
 func (c *Client) CodexBatchInvalidated(obs time.Time) bool {
+	c.codexMu.Lock()
+	defer c.codexMu.Unlock()
+	return c.anyCodexInvalidatedLocked(obs)
+}
+
+// CodexLocalBatchInvalidated is the account-scoped variant for a row this
+// client collected itself: when it served the observation for one account,
+// only that account's watermark applies. A missing, ambiguous or evicted
+// observation falls back to the all-accounts check.
+func (c *Client) CodexLocalBatchInvalidated(obs time.Time) bool {
 	c.codexMu.Lock()
 	defer c.codexMu.Unlock()
 	if id := c.codexBatchOrigin[obs.UnixNano()]; id != "" {
 		inv, ok := c.codexInvalidated[id]
 		return ok && !obs.After(inv)
 	}
+	return c.anyCodexInvalidatedLocked(obs)
+}
+
+func (c *Client) anyCodexInvalidatedLocked(obs time.Time) bool {
 	for _, inv := range c.codexInvalidated {
 		if !obs.After(inv) {
 			return true
