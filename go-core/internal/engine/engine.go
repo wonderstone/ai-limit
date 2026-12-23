@@ -49,17 +49,22 @@ func DefaultConfig() Config {
 	}
 }
 
+// entry.local marks a Codex value with verified local provenance: it was
+// collected by this engine's collector, not a widget snapshot or the disk
+// payload. Only such values get the account-scoped batch invalidation check.
 type entry[T any] struct {
 	saved time.Time
 	value T
+	local bool
 }
 type flight struct {
-	started  time.Time
-	finished time.Time
-	done     chan struct{}
-	ctx      context.Context
-	result   row
-	credits  model.Records
+	started    time.Time
+	finished   time.Time
+	done       chan struct{}
+	ctx        context.Context
+	result     row
+	localCodex bool // result has verified local provenance (see entry.local)
+	credits    model.Records
 }
 type Engine struct {
 	cfg        Config
@@ -141,6 +146,7 @@ func (e *Engine) submit(name string, o Options, w store.Widget) *flight {
 		defer func() {
 			if recover() != nil {
 				f.result = failure(name, "collector failed")
+				f.localCodex = false
 				f.credits = nil
 			}
 			e.mu.Lock()
@@ -152,7 +158,7 @@ func (e *Engine) submit(name string, o Options, w store.Widget) *flight {
 				}
 				if ctx.Err() == nil && !o.Required && name != "api_credits" {
 					if goodReading(name, f.result) {
-						e.good[name] = entry[row]{time.Now(), f.result}
+						e.good[name] = entry[row]{saved: time.Now(), value: f.result, local: f.localCodex}
 					} else if !retryable(name, f.result) {
 						// A later timeout must never resurrect a signed-out account.
 						delete(e.good, name)
@@ -172,36 +178,40 @@ func (e *Engine) submit(name string, o Options, w store.Widget) *flight {
 			}
 			return
 		}
-		f.result = e.collect(ctx, name, o, w)
+		f.result, f.localCodex = e.collect(ctx, name, o, w)
 	}()
 	return f
 }
-func (e *Engine) collect(ctx context.Context, name string, o Options, w store.Widget) row {
+
+// collect also reports whether a Codex row has verified local provenance:
+// true only for a row this engine's collector produced itself (never a
+// widget-hit or disk payload).
+func (e *Engine) collect(ctx context.Context, name string, o Options, w store.Widget) (row, bool) {
 	now := time.Now()
 	if name == "claude" {
 		if p := widgetSnapshot(name, w.Data, "", now); p != nil {
-			return p
+			return p, false
 		}
 	}
 	if name == "codex" {
-		if p := e.cachedCodex(o.AllowAppServer, now); p != nil {
+		if p, local := e.cachedCodex(o.AllowAppServer, now); p != nil {
 			if w := codexWidget(w, now, e.reg.CodexBatchInvalidated); w == nil || model.Time(p["observed_at"]).After(model.Time(w["observed_at"])) {
-				return p
+				return p, local
 			}
 		}
 	}
 	collector := e.reg.Providers[name]
 	if collector == nil {
-		return missing(name)
+		return missing(name), false
 	}
 	o.widget = w
 	p, err := collector.Collect(ctx, o)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			if snap := e.freshWidget(name, w, time.Now()); snap != nil {
-				return snap
+				return snap, false
 			}
-			return failure(name, "network timeout")
+			return failure(name, "network timeout"), false
 		}
 		p := failure(name, "collector failed")
 		var typed *providers.Error
@@ -210,43 +220,46 @@ func (e *Engine) collect(ctx context.Context, name string, o Options, w store.Wi
 			// human, and is remembered so no older observation can mask it.
 			p["error_code"] = typed.Code
 			e.reject(name, time.Now())
-			return p
+			return p, false
 		}
 		if name == "google" {
 			// Prefer a fresh real observation from the menu bar bridge; the
 			// aggregate path may still fall back to the last good reading.
 			if snap := e.freshWidget(name, w, time.Now()); snap != nil {
-				return snap
+				return snap, false
 			}
 			p["error_code"] = probeError
 		}
-		return p
+		return p, false
 	}
 	if p == nil {
 		if o.Required {
-			return missing(name)
+			return missing(name), false
 		}
-		return nil
+		return nil, false
 	}
 	p = model.Clone(p)
 	if p == nil {
-		return failure(name, "invalid collector payload")
+		return failure(name, "invalid collector payload"), false
 	}
 	p["provider"] = name
 	if p["observed_at"] == nil {
 		p["observed_at"] = model.ISO(time.Now())
 	}
 	p = e.resolve(name, p, w.Data, time.Now())
-	if name == "codex" && ctx.Err() == nil && (p["available"] == true || p["allow_app_server"] != nil && !transient(p)) {
-		if p["available"] == true && obj(p["cache"])["status"] == "widget-hit" {
-			return p
-		}
+	if name != "codex" {
+		return p, false
+	}
+	if obj(p["cache"])["status"] == "widget-hit" {
+		return p, false // the collector relayed the menu bar snapshot
+	}
+	if ctx.Err() == nil && (p["available"] == true || p["allow_app_server"] != nil && !transient(p)) {
 		if p["available"] == true {
 			p["cache"] = cacheMeta("miss", nil, 0, e.cfg.CodexTTL)
 		}
-		e.saveCodex(p, o.AllowAppServer, now)
+		e.saveCodex(p, o.AllowAppServer, now, true)
 	}
-	return p
+	return p, true
 }
 
 // reject records a non-retryable auth failure and drops the last good
@@ -309,40 +322,44 @@ func missing(name string) row {
 	}
 	return failure(name, msg)
 }
-func (e *Engine) cachedCodex(allow bool, now time.Time) row {
+
+// cachedCodex also reports the row's local provenance. The disk payload may
+// have been written by another process or account, so it and every later
+// memory hit on it stay non-local.
+func (e *Engine) cachedCodex(allow bool, now time.Time) (row, bool) {
 	e.mu.Lock()
 	v, ok := e.codex[allow]
 	e.mu.Unlock()
 	if ok && now.Sub(v.saved) <= e.cfg.CodexTTL {
-		p := e.expireCodexRowBatches(model.Clone(v.value), now)
+		p := e.expireCodexRowBatches(model.Clone(v.value), now, v.local)
 		model.RefreshTranche("codex", p, now)
 		p["cache"] = cacheMeta("hit", nil, now.Sub(v.saved), e.cfg.CodexTTL)
-		return p
+		return p, v.local
 	}
 	if allow {
-		return nil
+		return nil, false
 	}
 	var disk model.DiskCache
 	if store.ReadJSON(e.cfg.CodexPath, 4<<20, &disk) != nil || disk.Payload == nil {
-		return nil
+		return nil, false
 	}
 	age := now.Sub(time.UnixMicro(int64(disk.CachedAt * 1e6)))
 	if age < 0 || age > e.cfg.CodexTTL || age > e.cfg.CodexDiskTTL {
-		return nil
+		return nil, false
 	}
-	p := e.expireCodexRowBatches(disk.Payload, now)
+	p := e.expireCodexRowBatches(disk.Payload, now, false)
 	model.RefreshTranche("codex", p, now)
 	meta := cacheMeta("disk-hit", nil, age, e.cfg.CodexTTL)
 	meta["stale_after_seconds"] = e.cfg.CodexDiskTTL.Seconds()
 	p["cache"] = meta
 	e.mu.Lock()
-	e.codex[false] = entry[row]{now, p}
+	e.codex[false] = entry[row]{saved: now, value: p}
 	e.mu.Unlock()
-	return p
+	return p, false
 }
-func (e *Engine) saveCodex(p row, allow bool, now time.Time) {
+func (e *Engine) saveCodex(p row, allow bool, now time.Time, local bool) {
 	e.mu.Lock()
-	e.codex[allow] = entry[row]{now, p}
+	e.codex[allow] = entry[row]{saved: now, value: p, local: local}
 	e.mu.Unlock()
 	if !e.cfg.ReadOnly && p["available"] == true {
 		_ = store.WriteJSON(e.cfg.CodexPath, model.DiskCache{CachedAt: float64(now.UnixMicro()) / 1e6, Payload: p})
@@ -351,29 +368,31 @@ func (e *Engine) saveCodex(p row, allow bool, now time.Time) {
 func goodReading(name string, p row) bool {
 	return p["available"] == true && !model.Truth(p["stale"]) && p["cache_stale"] != true && (name != "google" || obj(p["summary"])["quota_state"] == "live") && !model.Time(p["observed_at"]).IsZero()
 }
-func (e *Engine) stale(name, reason, msg string) row {
+
+// stale also reports the last good reading's local provenance.
+func (e *Engine) stale(name, reason, msg string) (row, bool) {
 	e.mu.Lock()
 	v, ok := e.good[name]
 	e.mu.Unlock()
 	if !ok {
-		return nil
+		return nil, false
 	}
 	now := time.Now()
 	age := now.Sub(v.saved)
 	obsAge := now.Sub(model.Time(v.value["observed_at"]))
 	if age < 0 || obsAge < -5*time.Second || max(age, obsAge) > e.cfg.StaleTTL {
-		return nil
+		return nil, false
 	}
 	p := model.Clone(v.value)
 	if name == "codex" {
-		p = e.expireCodexRowBatches(p, now)
+		p = e.expireCodexRowBatches(p, now, v.local)
 	}
 	model.RefreshTranche(name, p, now)
 	p["stale"] = true
 	p["stale_reason"] = reason
 	p["stale_error"] = msg
 	p["cache"] = cacheMeta("stale-fallback", p["observed_at"], max(age, obsAge), e.cfg.StaleTTL)
-	return p
+	return p, v.local
 }
 
 // wait respects the original shared deadline, even when another slow
@@ -404,35 +423,36 @@ func (f *flight) wait(ctx context.Context, budget time.Duration) bool {
 	}
 }
 
-func (e *Engine) provider(ctx context.Context, name string, f *flight, direct bool, w store.Widget) row {
+// provider also reports the returned row's local provenance.
+func (e *Engine) provider(ctx context.Context, name string, f *flight, direct bool, w store.Widget) (row, bool) {
 	if !f.wait(ctx, e.cfg.Deadline) {
 		msg := fmt.Sprintf("aggregate probe exceeded %gs deadline", e.cfg.Deadline.Seconds())
 		if !direct {
-			if p := e.stale(name, "aggregate_timeout", msg); p != nil {
-				return p
+			if p, local := e.stale(name, "aggregate_timeout", msg); p != nil {
+				return p, local
 			}
 		}
 		// A cold engine has no last good reading; a fresh real Google
 		// observation from the menu bar beats a timeout.
 		if p := e.freshWidget(name, w, time.Now()); p != nil {
-			return p
+			return p, false
 		}
 		if direct {
-			return failure(name, "network timeout")
+			return failure(name, "network timeout"), false
 		}
-		return failure(name, msg)
+		return failure(name, msg), false
 	}
-	p := model.Clone(f.result)
+	p, local := model.Clone(f.result), f.localCodex
 	if name == "codex" && p != nil {
 		// A shared flight result may be read after the cached-batch cutoff.
-		p = e.expireCodexRowBatches(p, time.Now())
+		p = e.expireCodexRowBatches(p, time.Now(), local)
 	}
 	if !direct && retryable(name, p) {
-		if fallback := e.stale(name, "probe_error", model.Text(p["error"])); fallback != nil {
-			return fallback
+		if fallback, fallbackLocal := e.stale(name, "probe_error", model.Text(p["error"])); fallback != nil {
+			return fallback, fallbackLocal
 		}
 	}
-	return p
+	return p, local
 }
 
 // CachedProvider serves a recent observation immediately. Once the short
@@ -450,13 +470,13 @@ func (e *Engine) CachedProvider(ctx context.Context, name string) model.Object {
 	if ok && store.Fresh(prior.value["observed_at"], now, e.cfg.StaleTTL, 5*time.Second) && now.Sub(prior.saved) <= e.cfg.CacheTTL {
 		p := model.Clone(prior.value)
 		if name == "codex" {
-			p = e.expireCodexRowBatches(p, now)
+			p = e.expireCodexRowBatches(p, now, prior.local)
 		}
 		model.RefreshTranche(name, p, now)
 		annotate(name, p, false, now)
 		return p
 	}
-	p := e.stale(name, "revalidating", "")
+	p, _ := e.stale(name, "revalidating", "")
 	w := e.widget()
 	f := e.submit(name, Options{}, w)
 	if p != nil {
@@ -465,7 +485,7 @@ func (e *Engine) CachedProvider(ctx context.Context, name string) model.Object {
 	}
 	ctx, cancel := context.WithTimeout(ctx, e.cfg.Deadline)
 	defer cancel()
-	p = e.provider(ctx, name, f, false, w)
+	p, _ = e.provider(ctx, name, f, false, w)
 	annotate(name, p, false, time.Now())
 	return p
 }
@@ -475,7 +495,7 @@ func (e *Engine) Provider(ctx context.Context, name string, allow bool) model.Ob
 	defer cancel()
 	w := e.widget()
 	f := e.submit(name, Options{AllowAppServer: allow, Required: true}, w)
-	p := e.provider(ctx, name, f, true, w)
+	p, _ := e.provider(ctx, name, f, true, w)
 	annotate(name, p, false, time.Now())
 	return p
 }
@@ -487,7 +507,7 @@ func (e *Engine) Quota(ctx context.Context, allow, fresh bool) model.Quota {
 		if age := time.Since(v.saved); ok && age <= e.cfg.CacheTTL {
 			q := model.Clone(v.value)
 			if p := q.Providers["codex"]; p != nil {
-				q.Providers["codex"] = e.expireCodexRowBatches(p, time.Now())
+				q.Providers["codex"] = e.expireCodexRowBatches(p, time.Now(), v.local)
 			}
 			q.CacheHit = true
 			q.CacheAgeSeconds = model.Round(age.Seconds(), 3)
@@ -505,9 +525,13 @@ func (e *Engine) Quota(ctx context.Context, allow, fresh bool) model.Quota {
 	}
 	cf := e.submit("api_credits", Options{}, w)
 	providers := model.Records{}
+	codexLocal := false
 	for name, f := range probes {
-		if p := e.provider(ctx, name, f, false, w); p != nil {
+		if p, local := e.provider(ctx, name, f, false, w); p != nil {
 			providers[name] = p
+			if name == "codex" {
+				codexLocal = local
+			}
 		}
 	}
 	var records model.Records
@@ -518,7 +542,7 @@ func (e *Engine) Quota(ctx context.Context, allow, fresh bool) model.Quota {
 	// Waiting for api_credits may have pushed a cached batch inventory past
 	// its cutoff, or an invalidation may have landed meanwhile.
 	if p := providers["codex"]; p != nil {
-		providers["codex"] = e.expireCodexRowBatches(p, now)
+		providers["codex"] = e.expireCodexRowBatches(p, now, codexLocal)
 	}
 	if records == nil {
 		records = timeoutRecords(now)
@@ -538,7 +562,7 @@ func (e *Engine) Quota(ctx context.Context, allow, fresh bool) model.Quota {
 	if ctx.Err() != context.Canceled && e.cfg.CacheTTL > 0 {
 		copy := model.Clone(q)
 		e.mu.Lock()
-		e.cache[allow] = entry[model.Quota]{time.Now(), copy}
+		e.cache[allow] = entry[model.Quota]{saved: time.Now(), value: copy, local: codexLocal}
 		e.mu.Unlock()
 	}
 	return q

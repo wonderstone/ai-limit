@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -258,6 +259,219 @@ func TestEngineHonorsCodexBatchInvalidationWatermark(t *testing.T) {
 	}
 }
 
+// twoAccountCodex answers the Codex web chain for accounts A and B. The menu
+// bar producer's session is signed in as producer (default acct_B). A's
+// remaining_balance is always an authoritative empty; B's returns one batch,
+// HTTP 500 when bFails, or an authoritative empty when bEmpty.
+type twoAccountCodex struct {
+	producer                  atomic.Value
+	aRejected, bFails, bEmpty atomic.Bool
+}
+
+func (s *twoAccountCodex) client() *http.Client {
+	return &http.Client{Transport: quotaTransport(func(r *http.Request) (*http.Response, error) {
+		reply := func(code int, body string) (*http.Response, error) {
+			return &http.Response{StatusCode: code, Header: http.Header{}, Request: r, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
+		usage := `{"rate_limit":{"primary_window":{"used_percent":10,"limit_window_seconds":18000}},"credits":{"balance":"1000","has_credits":true,"unlimited":false}}`
+		auth := r.Header.Get("Authorization")
+		switch {
+		case r.URL.Path == "/api/auth/session":
+			if s.producer.Load() == "acct_A" {
+				return reply(200, `{"accessToken":"tokA","account":{"id":"acct_A"}}`)
+			}
+			return reply(200, `{"accessToken":"tokB","account":{"id":"acct_B"}}`)
+		case r.URL.Path == "/backend-api/codex/usage" && auth == "Bearer tokA":
+			if s.aRejected.Load() {
+				return reply(401, `{"detail":"unauthorized"}`)
+			}
+			return reply(200, usage)
+		case r.URL.Path == "/backend-api/codex/usage" && auth == "Bearer tokB":
+			return reply(200, usage)
+		case r.URL.Path == "/backend-api/accounts/acct_A/remaining_balance":
+			return reply(200, `{"balance":"1000","expiring_balance_details":[]}`)
+		case r.URL.Path == "/backend-api/accounts/acct_B/remaining_balance":
+			if s.bFails.Load() {
+				return reply(500, "sentinel")
+			}
+			if s.bEmpty.Load() {
+				return reply(200, `{"balance":"1000","expiring_balance_details":[]}`)
+			}
+			exp := time.Now().Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+			return reply(200, `{"balance":"1000","expiring_balance_details":[{"amount_remaining":"1000","amount_granted":"1000","grant_type":"promotional_credit","expiry_date":"`+exp+`"}]}`)
+		}
+		return reply(404, "")
+	})}
+}
+
+func codexProducer(c Config, client *http.Client) Registry {
+	return liveRegistry(c, client, &MenuBridge{input: MenuInput{Profiles: []MenuProfile{{Profile: "Firefox", Headers: map[string]string{"chatgpt.com": "__Secure-next-auth.session-token=x"}}}}})
+}
+
+// codexTwoAccountDaemon seeds B's batch file through the menu bar producer,
+// then builds a read-only daemon engine with sessions A and B whose direct
+// probe records A's authoritative empty. It leaves A rejected and B's
+// remaining_balance failing, so the next daemon read serves B's cached
+// batches locally.
+func codexTwoAccountDaemon(t *testing.T, ctx context.Context) (Config, *Engine) {
+	t.Helper()
+	c := liveConfig(t)
+	c.ProviderTimeout = 10 * time.Second
+	s := &twoAccountCodex{}
+	client := s.client()
+
+	// The menu bar producer seeds account B's batch file.
+	if p, err := codexProducer(c, client).Providers["codex"].Collect(ctx, Options{}); err != nil || model.Obj(p["credits"])["batches_source"] != "live" {
+		t.Fatalf("producer seed: %v %v", p, err)
+	}
+
+	// ai-limitd: a direct read-only probe sees an authoritative empty for A.
+	liveFile(t, filepath.Join(c.ConfigDir, "browser-sessions.json"), `{"chatgpt.com":[{"token":"tokA","account_id":"acct_A"},{"token":"tokB","account_id":"acct_B"}]}`)
+	c.ProviderTimeout = 5 * time.Second
+	c.Deadline = 5 * time.Second
+	e := New(c, newLiveRegistry(c, client))
+	t.Cleanup(e.Close)
+	if p := e.Provider(ctx, "codex", true); p["available"] != true || model.Obj(p["credits"])["batches_source"] != nil {
+		t.Fatalf("account A direct probe: %v", p)
+	}
+
+	// A's session is rejected; the daemon falls through to B, whose usage
+	// succeeds while remaining_balance fails.
+	s.aRejected.Store(true)
+	s.bFails.Store(true)
+	return c, e
+}
+
+// Codex R3 two-account case: an authoritative empty for account A must not
+// strip account B's valid cached batches from any engine cache, and the
+// account scope never appears on the returned rows.
+func TestEngineCodexInvalidationIsAccountScoped(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	_, e := codexTwoAccountDaemon(t, ctx)
+	preserved := func(t *testing.T, q model.Quota) {
+		t.Helper()
+		p := q.Providers["codex"]
+		credits := model.Obj(p["credits"])
+		batches := model.List(credits["batches"])
+		if p["available"] != true || credits["balance"] != "1000" || credits["batches_source"] != "cached" || len(batches) != 1 {
+			t.Fatalf("account B cached batches stripped: %v", p)
+		}
+		if n, _ := model.Number(model.Obj(batches[0])["remaining"]); n != 1000 {
+			t.Fatalf("account B batch remaining %v", batches[0])
+		}
+		if credits["next_expiring_tranche"] == nil || p["next_expiring_tranche"] == nil {
+			t.Fatalf("account B tranche lost: %v", p)
+		}
+		for _, r := range []row{p, credits} {
+			for _, k := range []string{"account_id", "_batches_account"} {
+				if _, ok := r[k]; ok {
+					t.Fatalf("account scope leaked (%s): %v", k, r)
+				}
+			}
+		}
+		if bytes.Contains(must(t, q), []byte("acct_")) {
+			t.Fatalf("account id leaked into quota JSON: %s", must(t, q))
+		}
+	}
+	q := e.Quota(ctx, false, true)
+	if q.CacheHit {
+		t.Fatal("fresh quota served from aggregate cache")
+	}
+	preserved(t, q)
+	q = e.Quota(ctx, false, false)
+	if !q.CacheHit {
+		t.Fatal("aggregate cache missed")
+	}
+	preserved(t, q)
+	if q = e.Quota(ctx, false, true); model.Obj(q.Providers["codex"]["cache"])["status"] != "hit" {
+		t.Fatalf("want codex memory cache hit: %v", q.Providers["codex"]["cache"])
+	}
+	preserved(t, q)
+	if p := e.CachedProvider(ctx, "codex"); model.Obj(p["credits"])["batches_source"] != "cached" {
+		t.Fatalf("cached provider stripped account B batches: %v", p)
+	}
+}
+
+func TestEngineExternalCodexTimestampCollisionStillInvalidates(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	_, e := codexTwoAccountDaemon(t, ctx)
+	ts := model.Text(model.Obj(e.Quota(ctx, false, true).Providers["codex"]["credits"])["batches_observed_at"])
+	if ts == "" {
+		t.Fatal("missing local batches_observed_at")
+	}
+	now := time.Now().UTC()
+	exp := now.Add(30 * 24 * time.Hour).Format(time.RFC3339)
+	ext := row{"provider": "codex", "available": true, "source": "web", "observed_at": model.ISO(now),
+		"credits": row{"balance": "1000", "has_credits": true, "unlimited": false,
+			"batches":        []any{row{"remaining": 1000., "expires_at": exp, "grant_type": "promotional_credit"}},
+			"batches_source": "cached", "batches_observed_at": ts}}
+	w := store.Widget{Data: row{"codex": model.Clone(ext)}}
+	if got := model.Obj(codexWidget(w, now, e.reg.CodexBatchInvalidated)["credits"]); got["batches"] != nil || got["batches_source"] != nil {
+		t.Fatalf("external widget collision bypassed invalidation: %v", got)
+	}
+	liveFile(t, e.cfg.CodexPath, string(must(t, model.DiskCache{CachedAt: float64(now.UnixMicro()) / 1e6, Payload: ext})))
+	e.mu.Lock()
+	delete(e.codex, false)
+	e.mu.Unlock()
+	for i := range 2 {
+		if got := model.Obj(rowOf(e.cachedCodex(false, now))["credits"]); got["batches"] != nil || got["batches_source"] != nil {
+			t.Fatalf("external disk read %d bypassed invalidation: %v", i+1, got)
+		}
+	}
+}
+
+func TestWritableProducerPreservesOtherAccountBatchCache(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	c := liveConfig(t)
+	c.ProviderTimeout = 10 * time.Second
+	s := &twoAccountCodex{}
+	reg := codexProducer(c, s.client())
+	collect := func() row {
+		p, err := reg.Providers["codex"].Collect(ctx, Options{})
+		if err != nil {
+			t.Fatalf("producer collect: %v", err)
+		}
+		return model.Obj(p["credits"])
+	}
+	if cr := collect(); cr["batches_source"] != "live" {
+		t.Fatalf("B seed: %v", cr)
+	}
+	s.producer.Store("acct_A")
+	if cr := collect(); cr["batches_source"] != nil {
+		t.Fatalf("A empty: %v", cr)
+	}
+	s.producer.Store("acct_B")
+	s.bFails.Store(true)
+	if cr := collect(); cr["batches_source"] != "cached" || cr["next_expiring_tranche"] == nil {
+		t.Fatalf("A empty deleted B's batch cache: %v", cr)
+	}
+	s.bFails.Store(false)
+	s.bEmpty.Store(true)
+	if cr := collect(); cr["batches_source"] != nil {
+		t.Fatalf("B empty: %v", cr)
+	}
+	s.bEmpty.Store(false)
+	s.bFails.Store(true)
+	if cr := collect(); cr["batches_source"] != nil {
+		t.Fatalf("B own empty did not remove B's cache: %v", cr)
+	}
+}
+
+// rowOf drops the provenance flag returned beside an engine row.
+func rowOf(p row, _ bool) row { return p }
+
+func must(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 // Quota reapplies the cached-batch cutoff after waiting for api_credits, so a
 // row that crossed the 6h cutoff during that wait is not served.
 func TestQuotaReappliesBatchCutoffAfterCredits(t *testing.T) {
@@ -344,8 +558,8 @@ func TestEngineCodexPathsExpireCachedBatches(t *testing.T) {
 				e := newEngine(t)
 				now := time.Now()
 				orig := codexRow(now, tc.source, tc.age)
-				e.codex[true] = entry[row]{now, orig}
-				check(t, e.cachedCodex(true, now), tc.keep)
+				e.codex[true] = entry[row]{saved: now, value: orig}
+				check(t, rowOf(e.cachedCodex(true, now)), tc.keep)
 				if _, ok := model.Obj(orig["credits"])["batches"]; !ok {
 					t.Fatal("memory cache mutated")
 				}
@@ -357,13 +571,13 @@ func TestEngineCodexPathsExpireCachedBatches(t *testing.T) {
 				if err := store.WriteJSON(e.cfg.CodexPath, disk); err != nil {
 					t.Fatal(err)
 				}
-				check(t, e.cachedCodex(false, now), tc.keep)
+				check(t, rowOf(e.cachedCodex(false, now)), tc.keep)
 			})
 			t.Run("aggregate", func(t *testing.T) {
 				e := newEngine(t)
 				now := time.Now()
 				orig := codexRow(now, tc.source, tc.age)
-				e.cache[false] = entry[model.Quota]{now, model.Quota{Providers: model.Records{"codex": orig}}}
+				e.cache[false] = entry[model.Quota]{saved: now, value: model.Quota{Providers: model.Records{"codex": orig}}}
 				q := e.Quota(t.Context(), false, false)
 				if !q.CacheHit {
 					t.Fatal("aggregate cache missed")
@@ -376,8 +590,8 @@ func TestEngineCodexPathsExpireCachedBatches(t *testing.T) {
 			t.Run("stale_and_cached_provider", func(t *testing.T) {
 				e := newEngine(t)
 				now := time.Now()
-				e.good["codex"] = entry[row]{now, codexRow(now, tc.source, tc.age)}
-				check(t, e.stale("codex", "probe_error", "x"), tc.keep)
+				e.good["codex"] = entry[row]{saved: now, value: codexRow(now, tc.source, tc.age)}
+				check(t, rowOf(e.stale("codex", "probe_error", "x")), tc.keep)
 				check(t, e.CachedProvider(t.Context(), "codex"), tc.keep)
 			})
 		})

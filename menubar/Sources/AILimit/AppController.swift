@@ -2,33 +2,99 @@ import AppKit
 
 @MainActor
 final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
-    private let api = QuotaAPI()
-    private let browserBridge = BrowserBridge()
+    /// Side-effect seams. `live()` reproduces the production wiring exactly; tests inject fakes so they
+    /// never hit the local API, launch the browser helper, open URLs or put windows on screen.
+    struct Environment {
+        var api: QuotaAPI
+        var fetchQuota: @Sendable (_ fresh: Bool) async throws -> Quota
+        var fetchHealth: @Sendable () async throws -> Health
+        var refreshBridge: @Sendable (_ force: Bool) async -> BrowserBridge.Result?
+        var loadRouting: @Sendable () -> RoutingSummary
+        var preferences: Preferences
+        var openURL: @MainActor (URL) -> Void
+        var makeDashboard: @MainActor (_ content: NSViewController, _ delegate: any NSWindowDelegate) -> NSPanel
+        var presentDashboard: @MainActor (_ panel: NSPanel, _ activate: Bool) -> Void
+
+        static func live() -> Environment {
+            let api = QuotaAPI()
+            let browserBridge = BrowserBridge()
+            return Environment(
+                api: api,
+                fetchQuota: { fresh in try await api.quota(fresh: fresh) },
+                fetchHealth: { try await api.health() },
+                refreshBridge: { force in await browserBridge.refresh(force: force) },
+                loadRouting: { RoutingSummary.load() },
+                preferences: Preferences(),
+                openURL: { NSWorkspace.shared.open($0) },
+                makeDashboard: { content, delegate in AppController.makeDashboardPanel(content: content, delegate: delegate) },
+                presentDashboard: { panel, activate in
+                    if activate {
+                        AppController.activateApp()
+                        panel.makeKeyAndOrderFront(nil)
+                        panel.orderFrontRegardless()
+                    } else {
+                        panel.orderFront(nil)
+                    }
+                })
+        }
+    }
+
+    private let api: QuotaAPI
+    private let fetchQuota: @Sendable (_ fresh: Bool) async throws -> Quota
+    private let fetchHealth: @Sendable () async throws -> Health
+    private let refreshBridge: @Sendable (_ force: Bool) async -> BrowserBridge.Result?
+    private let loadRouting: @Sendable () -> RoutingSummary
+    private let openURL: @MainActor (URL) -> Void
+    private let makeDashboard: @MainActor (_ content: NSViewController, _ delegate: any NSWindowDelegate) -> NSPanel
+    private let presentDashboard: @MainActor (_ panel: NSPanel, _ activate: Bool) -> Void
     private let dashboardSurface = DashboardSurface()
-    private let statusMenu = NSMenu()
+    let statusMenu = NSMenu()
     private var statusItem: NSStatusItem?
     private var dashboard: NSPanel?
     private var settings: NSWindow?
     private var detail: NSPanel?
     private var timer: Timer?
     private var updateTask: Task<Void, Never>?
-    private enum Refresh: Int, Comparable {
+    enum Refresh: Int, Comparable {
         case automatic, apiOnly, manual
         static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
     }
-    private var pendingRefresh: Refresh?
-    private var preferences = Preferences()
-    private var quota: Quota?
-    private var health: Health?
-    private var apiUnavailable = false
-    private var bridgeUnavailable = false
-    private var pageFailures: Set<String> = []
+    private(set) var pendingRefresh: Refresh?
+    private(set) var preferences: Preferences
+    private(set) var quota: Quota?
+    private(set) var health: Health?
+    private(set) var apiUnavailable = false
+    private(set) var bridgeUnavailable = false
+    private(set) var pageFailures: Set<String> = []
     private var routing = RoutingSummary()
     private weak var backendStatusLabel: NSTextField?
     private var labels: Labels { preferences.labels }
     private var presentation: ReadingPresentation {
         ReadingPresentation(labels: labels, period: preferences.period)
     }
+
+    override convenience init() {
+        self.init(environment: .live())
+    }
+
+    init(environment: Environment) {
+        api = environment.api
+        fetchQuota = environment.fetchQuota
+        fetchHealth = environment.fetchHealth
+        refreshBridge = environment.refreshBridge
+        loadRouting = environment.loadRouting
+        preferences = environment.preferences
+        openURL = environment.openURL
+        makeDashboard = environment.makeDashboard
+        presentDashboard = environment.presentDashboard
+        super.init()
+    }
+
+    /// The refresh currently running, if any (read-only; lets callers await completion).
+    var inFlightRefresh: Task<Void, Never>? { updateTask }
+
+    /// Whether the dashboard panel exists (created, not necessarily on screen).
+    var hasDashboard: Bool { dashboard != nil }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let identifier = Bundle.main.bundleIdentifier,
@@ -86,7 +152,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             .populate(menu) { [weak self] command in self?.perform(command) }
     }
 
-    private func perform(_ command: ClassicMenu.Command) {
+    func perform(_ command: ClassicMenu.Command) {
         switch command {
         case .dashboard:
             if dashboard?.isVisible == true { dashboard?.close() }
@@ -99,7 +165,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         case .service(let provider): preferences.set(provider, visible: !preferences.includes(provider))
         case .credit(let billing): preferences.set(billing, visible: !preferences.includes(billing))
         case .login: setLoginItem(!LoginItem.enabled)
-        case .open(let url): NSWorkspace.shared.open(url)
+        case .open(let url): openURL(url)
         case .settings: showSettings()
         case .quit: NSApp.terminate(nil)
         }
@@ -107,31 +173,32 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         renderSettings()
     }
 
-    private func refresh(_ mode: Refresh = .automatic) {
+    func refresh(_ mode: Refresh = .automatic) {
         if updateTask != nil {
             if mode != .automatic { pendingRefresh = max(pendingRefresh ?? mode, mode) }
             return
         }
+        let fetchQuota = fetchQuota, fetchHealth = fetchHealth, refreshBridge = refreshBridge
         updateTask = Task {
             if quota == nil && mode == .automatic {
-                quota = try? await api.quota(fresh: false)
+                quota = try? await fetchQuota(false)
                 if quota != nil { render() }
             }
-            if mode != .apiOnly, let result = await browserBridge.refresh(force: mode == .manual) {
+            if mode != .apiOnly, let result = await refreshBridge(mode == .manual) {
                 bridgeUnavailable = !result.ok
                 if mode == .manual {
                     pageFailures = Set((result.pages ?? [:]).filter { !$0.value }.keys)
                 }
             }
-            async let status = try? api.health()
+            async let status = try? fetchHealth()
             do {
-                quota = try await api.quota(fresh: mode != .automatic)
+                quota = try await fetchQuota(mode != .automatic)
                 apiUnavailable = false
             } catch {
                 apiUnavailable = true
             }
             health = await status
-            routing = RoutingSummary.load()
+            routing = loadRouting()
             updateTask = nil
             let retry = pendingRefresh
             pendingRefresh = nil
@@ -141,7 +208,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         render()
     }
 
-    private var readingStatus: String {
+    var readingStatus: String {
         if apiUnavailable {
             return quota == nil
                 ? labels("Go backend unavailable · 127.0.0.1:17655", "Go 后台未连接 · 127.0.0.1:17655")
@@ -189,7 +256,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                                 routing: routing.baseSummary(labels, liveQuota: quota),
                                 routingByok: routing.byokSummary(labels),
                                 status: message, actions: [refreshButton, settingsButton], emptyAction: install,
-                                open: { NSWorkspace.shared.open($0) },
+                                open: { [weak self] in self?.openURL($0) },
                                 detail: { [weak self] source in
                                     if case .provider(let provider) = source {
                                         self?.showDetail(provider, endpoint: provider.endpoint)
@@ -209,12 +276,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         return button
     }
 
-    private func dashboardMenu(for source: DashboardContent.Source) -> NSMenu? {
+    func dashboardMenu(for source: DashboardContent.Source) -> NSMenu? {
         let menu = NSMenu()
         switch source {
         case .provider(let provider):
             if let url = provider.dashboard {
-                menu.addItem(DashboardMenuItem(labels("Provider", "官网")) { NSWorkspace.shared.open(url) })
+                menu.addItem(DashboardMenuItem(labels("Provider", "官网")) { [weak self] in self?.openURL(url) })
             }
             if let endpoint = provider.endpoint {
                 menu.addItem(DashboardMenuItem(labels("Check", "核对")) { [weak self] in
@@ -222,12 +289,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 })
             }
         case .billing(let billing):
-            menu.addItem(DashboardMenuItem(labels("Billing", "账单")) { NSWorkspace.shared.open(billing.url) })
+            menu.addItem(DashboardMenuItem(labels("Billing", "账单")) { [weak self] in self?.openURL(billing.url) })
         }
         return menu.items.isEmpty ? nil : menu
     }
 
-    private func providerCard(_ provider: Provider, _ reading: Record) -> NSView {
+    func providerCard(_ provider: Provider, _ reading: Record) -> NSView {
         let pageFailed = provider == .grok && pageFailures.contains(provider.rawValue)
         let stale = pageFailed || apiUnavailable || presentation.isStale(reading)
         let lines = presentation.provider(provider, reading)
@@ -237,8 +304,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             : presentation.note(reading) ?? (lines.isEmpty ? labels("No quota reported", "暂无额度读数") : nil)
         var actions: [NSView] = []
         if let url = provider.dashboard {
-            actions.append(ActionButton(labels("Provider", "官网")) { _ in
-                NSWorkspace.shared.open(url)
+            actions.append(ActionButton(labels("Provider", "官网")) { [weak self] _ in
+                self?.openURL(url)
             })
         }
         if let endpoint = provider.endpoint {
@@ -249,53 +316,50 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         return quotaCard(title: provider.name, subtitle: active, lines: lines, notice: note, stale: stale, actions: actions)
     }
 
-    private func pageFailureNote(_ reading: Record) -> String {
+    func pageFailureNote(_ reading: Record) -> String {
         let message = labels("Website sync failed", "官网读数同步失败")
         guard let time = labels.date(reading.value("observed_at")) else { return message }
         return labels("\(message) · last read \(time)", "\(message) · 上次读取 \(time)")
     }
 
     private func showDashboard(activate: Bool = true) {
-        if dashboard == nil {
-            let panel = NSPanel(contentRect: NSRect(origin: .zero, size: DashboardSurface.defaultSize),
-                                styleMask: [.titled, .closable, .resizable, .miniaturizable],
-                                backing: .buffered, defer: false)
-            panel.titleVisibility = .hidden
-            panel.titlebarAppearsTransparent = true
-            panel.appearance = NSAppearance(named: .darkAqua)
-            panel.backgroundColor = dashboardColor(0x15171c)
-            panel.contentViewController = dashboardSurface
-            panel.contentMinSize = NSSize(width: 420, height: 260)
-            panel.isReleasedWhenClosed = false
-            panel.hidesOnDeactivate = false
-            panel.level = .floating
-            panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-            panel.delegate = self
-            let restored = panel.setFrameAutosaveName("AiLimitDashboard")
-            let defaultRect = panel.frameRect(forContentRect: NSRect(origin: .zero, size: DashboardSurface.defaultSize))
-            if !restored || panel.frame.width < 420 || panel.frame.height < 260 {
-                if let screen = NSScreen.main ?? NSScreen.screens.first {
-                    let available = screen.visibleFrame.insetBy(dx: 16, dy: 16)
-                    let w = min(defaultRect.width, available.width)
-                    let h = min(defaultRect.height, available.height)
-                    panel.setFrame(NSRect(x: available.midX - w / 2, y: available.midY - h / 2, width: w, height: h),
-                                   display: false)
-                } else {
-                    panel.setFrame(defaultRect, display: false)
-                    panel.center()
-                }
-            }
-            dashboard = panel
-        }
+        let panel = dashboard ?? makeDashboard(dashboardSurface, self)
+        dashboard = panel
         if !preferences.openDashboard { preferences.openDashboard = true }
         render()
-        if activate {
-            activateApp()
-            dashboard?.makeKeyAndOrderFront(nil)
-            dashboard?.orderFrontRegardless()
-        } else {
-            dashboard?.orderFront(nil)
+        presentDashboard(panel, activate)
+    }
+
+    private static func makeDashboardPanel(content: NSViewController, delegate: any NSWindowDelegate) -> NSPanel {
+        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: DashboardSurface.defaultSize),
+                            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                            backing: .buffered, defer: false)
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.backgroundColor = dashboardColor(0x15171c)
+        panel.contentViewController = content
+        panel.contentMinSize = NSSize(width: 420, height: 260)
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.level = .floating
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        panel.delegate = delegate
+        let restored = panel.setFrameAutosaveName("AiLimitDashboard")
+        let defaultRect = panel.frameRect(forContentRect: NSRect(origin: .zero, size: DashboardSurface.defaultSize))
+        if !restored || panel.frame.width < 420 || panel.frame.height < 260 {
+            if let screen = NSScreen.main ?? NSScreen.screens.first {
+                let available = screen.visibleFrame.insetBy(dx: 16, dy: 16)
+                let w = min(defaultRect.width, available.width)
+                let h = min(defaultRect.height, available.height)
+                panel.setFrame(NSRect(x: available.midX - w / 2, y: available.midY - h / 2, width: w, height: h),
+                               display: false)
+            } else {
+                panel.setFrame(defaultRect, display: false)
+                panel.center()
+            }
         }
+        return panel
     }
 
     /// Providers without their own API route (LLM API) show the reading already loaded.
@@ -332,7 +396,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
     }
 
-    private func openPageSync() { NSWorkspace.shared.open(api.base.appending(path: "page-sync")) }
+    private func openPageSync() { openURL(api.base.appending(path: "page-sync")) }
 
     private func showSettings() {
         if settings == nil {
@@ -344,7 +408,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
         settings?.title = labels("ai-limit Settings", "ai-limit 设置")
         renderSettings()
-        activateApp()
+        Self.activateApp()
         settings?.makeKeyAndOrderFront(nil)
     }
 
@@ -413,15 +477,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         backendStatusLabel = backend
         stack.addFullWidth(backend)
         if let installer = backendInstaller { stack.addFullWidth(installButton(installer)) }
-        stack.addFullWidth(ActionButton(labels("Open project repository", "打开项目仓库")) { _ in
-            NSWorkspace.shared.open(URL(string: "https://github.com/wonderstone/ai-limit")!)
+        stack.addFullWidth(ActionButton(labels("Open project repository", "打开项目仓库")) { [weak self] _ in
+            self?.openURL(URL(string: "https://github.com/wonderstone/ai-limit")!)
         })
         if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
             stack.addFullWidth(label("ai-limit v\(version)", size: 11, color: .secondaryLabelColor))
         }
     }
 
-    private func backendDescription() -> String {
+    func backendDescription() -> String {
         let daemon = health?.status == "ready"
             ? labels("Ready", "就绪") + (health?.version.map { " · v\($0)" } ?? "")
             : labels("Unavailable", "未连接")
@@ -545,7 +609,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         alert.runModal()
     }
 
-    private func activateApp() {
+    private static func activateApp() {
         if #available(macOS 14, *) { NSApp.activate() }
         else { NSApp.activate(ignoringOtherApps: true) }
     }

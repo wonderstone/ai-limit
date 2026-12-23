@@ -503,3 +503,140 @@ func TestCodexBatchInvalidatedWatermark(t *testing.T) {
 		t.Fatal("watermark comparison")
 	}
 }
+
+// CodexLocalBatchInvalidated scopes an observation this client served for
+// one account to that account's watermark; unknown, ambiguous or evicted
+// observations stay unscoped. CodexBatchInvalidated never consults the
+// provenance map: an external row may share a local row's timestamp.
+func TestCodexBatchInvalidatedAccountScoped(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	obsA, obsB, unknown := now.Add(-3*time.Hour), now.Add(-2*time.Hour), now.Add(-90*time.Minute)
+	c := &Client{}
+	c.noteCodexBatchOrigin(obsA, "acct_A", now)
+	c.noteCodexBatchOrigin(obsB, "acct_B", now)
+	c.clearCodexBatchesCache(Session{CacheReadOnly: true}, "acct_A", now.Add(-time.Hour))
+	if !c.CodexLocalBatchInvalidated(obsA) || !c.CodexBatchInvalidated(obsA) {
+		t.Fatal("same-account observation not invalidated")
+	}
+	if c.CodexLocalBatchInvalidated(obsB) {
+		t.Fatal("other account's empty read invalidated acct_B's local batches")
+	}
+	if !c.CodexBatchInvalidated(obsB) {
+		t.Fatal("unscoped check consulted acct_B's local provenance")
+	}
+	if !c.CodexLocalBatchInvalidated(unknown) || !c.CodexBatchInvalidated(unknown) {
+		t.Fatal("unknown observation must use the all-accounts check")
+	}
+	c.noteCodexBatchOrigin(obsB, "acct_A", now) // same instant, second account
+	if !c.CodexLocalBatchInvalidated(obsB) || !c.CodexBatchInvalidated(obsB) {
+		t.Fatal("ambiguous observation must use the all-accounts check")
+	}
+	c.clearCodexBatchesCache(Session{CacheReadOnly: true}, "acct_B", now)
+	c.noteCodexBatchOrigin(now.Add(-time.Minute), "acct_B", now)
+	if !c.CodexLocalBatchInvalidated(now.Add(-time.Minute)) || !c.CodexBatchInvalidated(now.Add(-time.Minute)) {
+		t.Fatal("acct_B watermark ignored")
+	}
+
+	// Pruning and the cap keep the map bounded; evicted entries fail closed.
+	c = &Client{}
+	c.noteCodexBatchOrigin(now.Add(-CodexBatchesCacheTTL-time.Minute), "acct_B", now.Add(-CodexBatchesCacheTTL))
+	for i := range codexBatchOriginCap + 5 {
+		c.noteCodexBatchOrigin(now.Add(-time.Duration(i)*time.Second), "acct_B", now)
+	}
+	if n := len(c.codexBatchOrigin); n != codexBatchOriginCap {
+		t.Fatalf("origin map size %d, want %d", n, codexBatchOriginCap)
+	}
+	c.clearCodexBatchesCache(Session{CacheReadOnly: true}, "acct_A", now)
+	evicted := now.Add(-time.Duration(codexBatchOriginCap+4) * time.Second)
+	if c.CodexLocalBatchInvalidated(now) || !c.CodexLocalBatchInvalidated(evicted) {
+		t.Fatal("kept entry should be scoped, evicted entry unscoped")
+	}
+	if !c.CodexBatchInvalidated(now) || !c.CodexBatchInvalidated(evicted) {
+		t.Fatal("unscoped check must ignore provenance")
+	}
+}
+
+// A writable producer's authoritative empty for one account must not delete
+// the batch file that holds another account's inventory; same-account,
+// unscoped or corrupt files are removed.
+func TestClearCodexBatchesCacheKeepsOtherAccountFile(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	exp := now.Add(30 * 24 * time.Hour).Format(time.RFC3339)
+	seed := func(t *testing.T, dir, id string) {
+		t.Helper()
+		saveCodexBatchesCache(dir, codexBatchesCache{AccountID: id, Observed: now.Add(-time.Hour).Format(time.RFC3339Nano), Balance: 1000,
+			Batches: []Data{{"remaining": 1000., "expires_at": exp, "grant_type": "promotional_credit"}}})
+		if _, ok := loadCodexBatchesCache(dir); !ok {
+			t.Fatal("seed cache unreadable")
+		}
+	}
+	path := func(dir string) string { return filepath.Join(dir, codexBatchesCacheFile) }
+	writable := func(dir string) Session { return Session{CacheDir: dir} }
+
+	t.Run("other account preserved", func(t *testing.T) {
+		dir := t.TempDir()
+		seed(t, dir, "acct_B")
+		c := &Client{}
+		c.clearCodexBatchesCache(writable(dir), "acct_A", now)
+		if _, err := os.Stat(path(dir)); err != nil {
+			t.Fatalf("acct_A empty deleted acct_B's cache: %v", err)
+		}
+		if _, ok := c.codexInvalidatedAt("acct_A"); !ok {
+			t.Fatal("acct_A watermark not recorded")
+		}
+		credits := c.cachedCodexCredits(Data{"balance": 1000., "has_credits": true}, dir, "acct_B", now)
+		if credits["batches_source"] != "cached" || len(arr(credits["batches"])) != 1 || credits["next_expiring_tranche"] == nil {
+			t.Fatalf("acct_B cannot recover its batches: %v", credits)
+		}
+	})
+	t.Run("same account removed", func(t *testing.T) {
+		dir := t.TempDir()
+		seed(t, dir, "acct_B")
+		(&Client{}).clearCodexBatchesCache(writable(dir), "acct_B", now)
+		if _, err := os.Stat(path(dir)); !os.IsNotExist(err) {
+			t.Fatalf("same-account empty kept the cache: %v", err)
+		}
+	})
+	t.Run("unscoped removed", func(t *testing.T) {
+		dir := t.TempDir()
+		seed(t, dir, "")
+		(&Client{}).clearCodexBatchesCache(writable(dir), "acct_A", now)
+		if _, err := os.Stat(path(dir)); !os.IsNotExist(err) {
+			t.Fatalf("unscoped cache kept: %v", err)
+		}
+	})
+	t.Run("corrupt removed", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(path(dir), []byte(`{"account_id":"acct_B",`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		(&Client{}).clearCodexBatchesCache(writable(dir), "acct_A", now)
+		if _, err := os.Stat(path(dir)); !os.IsNotExist(err) {
+			t.Fatalf("corrupt cache kept: %v", err)
+		}
+	})
+	t.Run("unreadable preserved", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores 0000 permissions")
+		}
+		dir := t.TempDir()
+		seed(t, dir, "acct_B")
+		p := path(dir)
+		if err := os.Chmod(p, 0000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(p, 0600) })
+		(&Client{}).clearCodexBatchesCache(writable(dir), "acct_A", now)
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("unreadable cache deleted when ownership was unknown: %v", err)
+		}
+	})
+	t.Run("read-only never removes", func(t *testing.T) {
+		dir := t.TempDir()
+		seed(t, dir, "acct_A")
+		(&Client{}).clearCodexBatchesCache(Session{CacheDir: dir, CacheReadOnly: true}, "acct_A", now)
+		if _, err := os.Stat(path(dir)); err != nil {
+			t.Fatalf("read-only consumer removed the cache: %v", err)
+		}
+	})
+}

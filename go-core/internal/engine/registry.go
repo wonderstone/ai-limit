@@ -36,8 +36,14 @@ type Registry struct {
 	Credits   CreditsCollector
 	// CodexBatchInvalidated optionally reports whether a cached Codex batch
 	// observation is at or older than an authoritative empty/zero credit
-	// read. Nil means no watermark is known.
+	// read for any account. It is the check for rows without verified local
+	// provenance (widget snapshots, disk payloads). Nil means no watermark
+	// is known.
 	CodexBatchInvalidated func(obs time.Time) bool
+	// CodexLocalBatchInvalidated is the account-scoped variant, used only
+	// for rows this process collected itself. Nil falls back to
+	// CodexBatchInvalidated.
+	CodexLocalBatchInvalidated func(obs time.Time) bool
 }
 type ProviderFunc func(context.Context, Options) (model.Object, error)
 

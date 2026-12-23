@@ -71,8 +71,14 @@ func expireCodexRowBatches(p row, now time.Time, invalidated func(time.Time) boo
 }
 
 // expireCodexRowBatches applies the cached-batch cutoff together with the
-// registry's read-only invalidation watermark.
-func (e *Engine) expireCodexRowBatches(p row, now time.Time) row {
+// registry's read-only invalidation watermark. Only a row with verified
+// local provenance (collected by this engine's collector, not a widget or
+// disk payload) gets the account-scoped check; every other row is checked
+// against all accounts.
+func (e *Engine) expireCodexRowBatches(p row, now time.Time, local bool) row {
+	if local && e.reg.CodexLocalBatchInvalidated != nil {
+		return expireCodexRowBatches(p, now, e.reg.CodexLocalBatchInvalidated)
+	}
 	return expireCodexRowBatches(p, now, e.reg.CodexBatchInvalidated)
 }
 
