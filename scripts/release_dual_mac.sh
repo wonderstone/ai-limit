@@ -51,20 +51,31 @@ BUILD=$(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist")
 HEAD_SHA=$(git rev-parse HEAD)
 
 # Install from the verified archive on both hosts, with the same health check.
-deploy() (
+# Internal: every location is an explicit argument; only deploy() below calls it in a release.
+_deploy_app() (
   set -euo pipefail
-  local app="$1" installed=/Applications/ai-limit.app attempt health expected_version expected_build
+  local app="$1" installed="$2" stage_root="$3" health_url="$4" poll_sleep="$5" retry_sleep="$6"
+  local attempt health expected_version expected_build open_err
+  local proc_pattern='^/Applications/ai-limit\.app/Contents/MacOS/ai-limit($| )'
   codesign --verify --deep --strict "$app"
   lipo "$app/Contents/MacOS/ai-limit" -verify_arch "$(uname -m)"
   local app_stage
-  app_stage=$(mktemp -d /Applications/.ai-limit-release.XXXXXX)
+  app_stage=$(mktemp -d "$stage_root/.ai-limit-release.XXXXXX")
   trap 'if [[ -n "$app_stage" ]]; then rm -rf "$app_stage"; fi' EXIT
   ditto "$app" "$app_stage/ai-limit.app"
   codesign --verify --deep --strict "$app_stage/ai-limit.app"
 
   "$app/Contents/Resources/install-api-agent.sh" --bundled
 
-  pkill -f '^/Applications/ai-limit\.app/Contents/MacOS/ai-limit($| )' || true
+  pkill -f "$proc_pattern" || true
+  # Let the old app finish shutting down; LaunchServices returns -600 while it lingers.
+  for ((attempt = 0; attempt < 30; attempt++)); do
+    pgrep -f "$proc_pattern" >/dev/null 2>&1 || break
+    sleep "$poll_sleep"
+  done
+  if (( attempt >= 30 )); then
+    echo "The old ai-limit is still running after 3s; installing anyway." >&2
+  fi
   if [[ -e "$installed" ]]; then
     mv "$installed" "$app_stage/previous.app"
   fi
@@ -76,12 +87,22 @@ deploy() (
     exit 1
   fi
   codesign --verify --deep --strict "$installed"
-  open -a "$installed"
+  for ((attempt = 1; ; attempt++)); do
+    if open_err=$(open -a "$installed" 2>&1); then
+      break
+    fi
+    if (( attempt >= 2 )); then
+      echo "Could not launch $installed after $attempt attempts: $open_err" >&2
+      exit 1
+    fi
+    echo "open -a failed (attempt $attempt), retrying: $open_err" >&2
+    sleep "$retry_sleep"
+  done
 
   expected_version=$(plutil -extract CFBundleShortVersionString raw "$installed/Contents/Info.plist")
   expected_build=$(plutil -extract CFBundleVersion raw "$installed/Contents/Info.plist")
   for ((attempt = 0; attempt < 20; attempt++)); do
-    if health=$(curl --max-time 2 -fsS http://127.0.0.1:17655/health 2>/dev/null) &&
+    if health=$(curl --max-time 2 -fsS -- "$health_url" 2>/dev/null) &&
       [[ "$(printf '%s' "$health" | plutil -extract status raw - 2>/dev/null)" == ready &&
          "$(printf '%s' "$health" | plutil -extract version raw - 2>/dev/null)" == "$expected_version" &&
          "$(printf '%s' "$health" | plutil -extract build raw - 2>/dev/null)" == "$expected_build" ]]; then
@@ -93,6 +114,11 @@ deploy() (
   echo "The installed ai-limitd did not report ready at $expected_version ($expected_build)." >&2
   exit 1
 )
+
+# Production entry point for both AirM4 and the Mini: target, staging and health URL are fixed.
+deploy() {
+  _deploy_app "$1" "/Applications/ai-limit.app" "/Applications" "http://127.0.0.1:17655/health" "0.1" "1"
+}
 
 if (( DO_PUSH )); then
   echo "==> Pushing main and syncing the Mini checkout"
@@ -113,7 +139,7 @@ deploy "$APP"
 echo "==> Installing and checking /health on $MINI_HOST"
 {
   printf '#!/usr/bin/env bash\n'
-  declare -f deploy
+  declare -f _deploy_app deploy
   printf 'deploy "$1"\n'
 } > "$RELEASE_STAGE/deploy.sh"
 COPYFILE_DISABLE=1 tar -czf - -C "$RELEASE_STAGE" ai-limit.app deploy.sh |

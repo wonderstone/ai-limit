@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -22,21 +23,31 @@ func signalContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
+// notify is the desktop notifier handed to the refresh worker; tests replace it.
+var notify = daemon.Notify
+
 func main() {
 	ctx, stop := signalContext()
-	defer stop()
-	if err := run(ctx, os.Args[1:]); err != nil {
-		if errors.Is(err, daemon.ErrRunning) {
-			fmt.Fprintln(os.Stderr, daemon.ErrRunning)
-			return
-		}
-		if errors.Is(err, flag.ErrHelp) {
-			return
-		}
-		fmt.Fprintln(os.Stderr, "ai-limitd:", err)
-		os.Exit(1)
-	}
+	code := exitCode(ctx, os.Args[1:], os.Stderr)
+	stop()
+	os.Exit(code)
 }
+
+// exitCode runs the daemon and maps its result to a process exit code. A
+// second instance and --help both exit 0; any other failure exits 1.
+func exitCode(ctx context.Context, args []string, stderr io.Writer) int {
+	err := run(ctx, args)
+	switch {
+	case err == nil, errors.Is(err, flag.ErrHelp):
+		return 0
+	case errors.Is(err, daemon.ErrRunning):
+		fmt.Fprintln(stderr, daemon.ErrRunning)
+		return 0
+	}
+	fmt.Fprintln(stderr, "ai-limitd:", err)
+	return 1
+}
+
 func run(parent context.Context, args []string) error {
 	return serve(parent, args, net.Listen)
 }
@@ -89,7 +100,7 @@ func serve(parent context.Context, args []string, listen func(string, string) (n
 	}
 	srv := server.New(e)
 	srv.BaseContext = func(net.Listener) context.Context { return ctx }
-	worker := daemon.Runner{Home: cfg.Home, Source: e, Notify: daemon.Notify, Interval: *interval}
+	worker := daemon.Runner{Home: cfg.Home, Source: e, Notify: notify, Interval: *interval}
 	apiDone, workerDone := make(chan error, 1), make(chan error, 1)
 	go func() { apiDone <- srv.Serve(l) }()
 	if *shadow {
