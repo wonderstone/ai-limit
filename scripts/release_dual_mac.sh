@@ -53,18 +53,32 @@ HEAD_SHA=$(git rev-parse HEAD)
 # Install from the verified archive on both hosts, with the same health check.
 deploy() (
   set -euo pipefail
-  local app="$1" installed=/Applications/ai-limit.app attempt health expected_version expected_build
+  local app="$1" attempt health expected_version expected_build open_err
+  local installed="${AI_LIMIT_DEPLOY_TARGET:-/Applications/ai-limit.app}"
+  local stage_root="${AI_LIMIT_DEPLOY_STAGE_DIR:-/Applications}"
+  local health_url="${AI_LIMIT_DEPLOY_HEALTH_URL:-http://127.0.0.1:17655/health}"
+  local poll_sleep="${AI_LIMIT_DEPLOY_POLL_SLEEP:-0.1}"
+  local retry_sleep="${AI_LIMIT_DEPLOY_RETRY_SLEEP:-1}"
+  local proc_pattern='^/Applications/ai-limit\.app/Contents/MacOS/ai-limit($| )'
   codesign --verify --deep --strict "$app"
   lipo "$app/Contents/MacOS/ai-limit" -verify_arch "$(uname -m)"
   local app_stage
-  app_stage=$(mktemp -d /Applications/.ai-limit-release.XXXXXX)
+  app_stage=$(mktemp -d "$stage_root/.ai-limit-release.XXXXXX")
   trap 'if [[ -n "$app_stage" ]]; then rm -rf "$app_stage"; fi' EXIT
   ditto "$app" "$app_stage/ai-limit.app"
   codesign --verify --deep --strict "$app_stage/ai-limit.app"
 
   "$app/Contents/Resources/install-api-agent.sh" --bundled
 
-  pkill -f '^/Applications/ai-limit\.app/Contents/MacOS/ai-limit($| )' || true
+  pkill -f "$proc_pattern" || true
+  # Let the old app finish shutting down; LaunchServices returns -600 while it lingers.
+  for ((attempt = 0; attempt < 30; attempt++)); do
+    pgrep -f "$proc_pattern" >/dev/null 2>&1 || break
+    sleep "$poll_sleep"
+  done
+  if (( attempt >= 30 )); then
+    echo "The old ai-limit is still running after 3s; installing anyway." >&2
+  fi
   if [[ -e "$installed" ]]; then
     mv "$installed" "$app_stage/previous.app"
   fi
@@ -76,12 +90,22 @@ deploy() (
     exit 1
   fi
   codesign --verify --deep --strict "$installed"
-  open -a "$installed"
+  for ((attempt = 1; ; attempt++)); do
+    if open_err=$(open -a "$installed" 2>&1); then
+      break
+    fi
+    if (( attempt >= 2 )); then
+      echo "Could not launch $installed after $attempt attempts: $open_err" >&2
+      exit 1
+    fi
+    echo "open -a failed (attempt $attempt), retrying: $open_err" >&2
+    sleep "$retry_sleep"
+  done
 
   expected_version=$(plutil -extract CFBundleShortVersionString raw "$installed/Contents/Info.plist")
   expected_build=$(plutil -extract CFBundleVersion raw "$installed/Contents/Info.plist")
   for ((attempt = 0; attempt < 20; attempt++)); do
-    if health=$(curl --max-time 2 -fsS http://127.0.0.1:17655/health 2>/dev/null) &&
+    if health=$(curl --max-time 2 -fsS "$health_url" 2>/dev/null) &&
       [[ "$(printf '%s' "$health" | plutil -extract status raw - 2>/dev/null)" == ready &&
          "$(printf '%s' "$health" | plutil -extract version raw - 2>/dev/null)" == "$expected_version" &&
          "$(printf '%s' "$health" | plutil -extract build raw - 2>/dev/null)" == "$expected_build" ]]; then
