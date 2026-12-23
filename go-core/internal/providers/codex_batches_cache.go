@@ -103,12 +103,36 @@ func (c *Client) clearCodexBatchesCache(s Session, id string, now time.Time) {
 	if s.CacheDir == "" || s.CacheReadOnly {
 		return
 	}
-	if cache, ok := loadCodexBatchesCache(s.CacheDir); ok && cache.AccountID != "" && cache.AccountID != id {
+	path := filepath.Join(s.CacheDir, codexBatchesCacheFile)
+	if !shouldRemoveCodexBatchesCache(path, id) {
 		return
 	}
-	// Same account, unscoped, or corrupt: remove. A missing file is already
-	// the wanted state; other errors are best effort.
-	_ = os.Remove(filepath.Join(s.CacheDir, codexBatchesCacheFile))
+	// Same account, unscoped, or readable-corrupt: remove; errors are best effort.
+	_ = os.Remove(path)
+}
+
+// shouldRemoveCodexBatchesCache reports whether path may be deleted after an
+// authoritative empty/zero read for id. It preserves another account's file
+// and any file whose ownership cannot be checked due to an I/O error.
+func shouldRemoveCodexBatchesCache(path, id string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b, err := readBounded(f, 1<<20)
+	if err != nil {
+		return false
+	}
+	var cache codexBatchesCache
+	if json.Unmarshal(b, &cache) != nil {
+		return true
+	}
+	return cache.AccountID == "" || cache.AccountID == id
 }
 
 func (c *Client) codexInvalidatedAt(id string) (time.Time, bool) {

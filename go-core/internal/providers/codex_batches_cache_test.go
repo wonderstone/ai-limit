@@ -615,6 +615,22 @@ func TestClearCodexBatchesCacheKeepsOtherAccountFile(t *testing.T) {
 			t.Fatalf("corrupt cache kept: %v", err)
 		}
 	})
+	t.Run("unreadable preserved", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores 0000 permissions")
+		}
+		dir := t.TempDir()
+		seed(t, dir, "acct_B")
+		p := path(dir)
+		if err := os.Chmod(p, 0000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(p, 0600) })
+		(&Client{}).clearCodexBatchesCache(writable(dir), "acct_A", now)
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("unreadable cache deleted when ownership was unknown: %v", err)
+		}
+	})
 	t.Run("read-only never removes", func(t *testing.T) {
 		dir := t.TempDir()
 		seed(t, dir, "acct_A")
