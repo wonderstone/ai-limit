@@ -551,6 +551,141 @@ private func writeLegacy(_ json: String, home: URL) throws {
     #expect(throws: CocoaError.self) { try LoginItem.set(false) }
 }
 
+// MARK: - LoginItemStore (temp home + fake launchctl; never runs /bin/launchctl)
+
+private final class LaunchctlRecorder: @unchecked Sendable {
+    struct Failure: Error, Equatable { let operation: String }
+    private let lock = NSLock()
+    private var recorded: [String] = []
+    private let failing: Set<String>
+
+    init(failing: Set<String> = []) { self.failing = failing }
+
+    var calls: [String] { lock.withLock { recorded } }
+
+    func run(_ operation: String, _ target: String) throws {
+        lock.withLock { recorded.append("\(operation) \(target)") }
+        if failing.contains(operation) { throw Failure(operation: operation) }
+    }
+}
+
+private let installedExecutable = "/Applications/ai-limit.app/Contents/MacOS/ai-limit"
+
+private func withLoginStore(
+    executablePath: String? = installedExecutable,
+    failing: Set<String> = [],
+    _ run: (LoginItemStore, LaunchctlRecorder, URL) throws -> Void
+) throws {
+    let home = FileManager.default.temporaryDirectory.appending(path: "ai-limit-login-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let recorder = LaunchctlRecorder(failing: failing)
+    let store = LoginItemStore(home: home, executablePath: executablePath, uid: 501, runLaunchctl: recorder.run)
+    try run(store, recorder, home)
+}
+
+@Test func loginItemStoreProductionDefaultsAreUnavailableInTheTestRunner() {
+    let store = LoginItemStore()
+    #expect(!store.available)
+    #expect(store.uid == getuid())
+    #expect(store.home == FileManager.default.homeDirectoryForCurrentUser)
+    #expect(store.target == "gui/\(getuid())/com.zhuchenxi.ai-limit")
+}
+
+@Test func loginItemStoreIsAvailableOnlyForTheInstalledExecutable() throws {
+    for path in [nil, "", "/Applications/ai-limit.app/Contents/MacOS/ai-limit2", "/tmp/ai-limit", installedExecutable + "/"] as [String?] {
+        try withLoginStore(executablePath: path) { store, recorder, home in
+            #expect(!store.available)
+            #expect(throws: CocoaError(.featureUnsupported)) { try store.set(true) }
+            #expect(throws: CocoaError(.featureUnsupported)) { try store.set(false) }
+            #expect(recorder.calls.isEmpty)
+            #expect(!store.enabled)
+            #expect(!FileManager.default.fileExists(atPath: home.appending(path: "Library").path))
+        }
+    }
+    try withLoginStore { store, _, _ in #expect(store.available) }
+}
+
+@Test func loginItemStoreEnableWritesPlistAndEnablesTarget() throws {
+    try withLoginStore { store, recorder, home in
+        #expect(!store.enabled)
+        try store.set(true)
+        #expect(store.enabled)
+        #expect(store.plist == home.appending(path: "Library/LaunchAgents/com.zhuchenxi.ai-limit.plist"))
+        #expect(recorder.calls == ["enable gui/501/com.zhuchenxi.ai-limit"])
+
+        let data = try Data(contentsOf: store.plist)
+        #expect(String(decoding: data.prefix(5), as: UTF8.self) == "<?xml")
+        var format = PropertyListSerialization.PropertyListFormat.binary
+        let plist = try #require(
+            try PropertyListSerialization.propertyList(from: data, options: [], format: &format) as? [String: Any])
+        #expect(format == .xml)
+        let log = home.appending(path: ".ai-limit-launchd.log").path
+        #expect(plist["Label"] as? String == "com.zhuchenxi.ai-limit")
+        #expect(plist["ProgramArguments"] as? [String] == [installedExecutable])
+        #expect(plist["RunAtLoad"] as? Bool == true)
+        #expect(plist["KeepAlive"] as? Bool == false)
+        #expect(plist["StandardOutPath"] as? String == log)
+        #expect(plist["StandardErrorPath"] as? String == log)
+        #expect(log.hasPrefix(home.path))
+        #expect(plist.count == 6)
+
+        // Re-enabling overwrites the existing plist in place.
+        try store.set(true)
+        #expect(store.enabled)
+        #expect(recorder.calls.count == 2)
+    }
+}
+
+@Test func loginItemStoreEnableRemovesPlistWhenLaunchctlFails() throws {
+    try withLoginStore(failing: ["enable"]) { store, recorder, _ in
+        #expect(throws: LaunchctlRecorder.Failure(operation: "enable")) { try store.set(true) }
+        #expect(!store.enabled)
+        #expect(recorder.calls == ["enable gui/501/com.zhuchenxi.ai-limit"])
+    }
+}
+
+@Test func loginItemStoreEnableFailsBeforeLaunchctlWhenLaunchAgentsIsUnwritable() throws {
+    try withLoginStore { store, recorder, home in
+        // A regular file where the Library directory should be blocks directory creation.
+        try Data().write(to: home.appending(path: "Library"))
+        #expect(throws: (any Error).self) { try store.set(true) }
+        #expect(!store.enabled)
+        #expect(recorder.calls.isEmpty)
+    }
+}
+
+@Test func loginItemStoreDisableRunsLaunchctlThenRemovesPlist() throws {
+    try withLoginStore { store, recorder, _ in
+        try store.set(true)
+        try store.set(false)
+        #expect(!store.enabled)
+        #expect(recorder.calls == ["enable gui/501/com.zhuchenxi.ai-limit", "disable gui/501/com.zhuchenxi.ai-limit"])
+    }
+}
+
+@Test func loginItemStoreDisableRollsBackWhenPlistRemovalFails() throws {
+    try withLoginStore { store, recorder, _ in
+        #expect(!store.enabled)
+        #expect(throws: CocoaError.self) { try store.set(false) }
+        #expect(recorder.calls == ["disable gui/501/com.zhuchenxi.ai-limit", "enable gui/501/com.zhuchenxi.ai-limit"])
+    }
+    // A failing rollback is swallowed; the original removal error still propagates.
+    try withLoginStore(failing: ["enable"]) { store, recorder, _ in
+        #expect(throws: CocoaError.self) { try store.set(false) }
+        #expect(recorder.calls == ["disable gui/501/com.zhuchenxi.ai-limit", "enable gui/501/com.zhuchenxi.ai-limit"])
+    }
+}
+
+@Test func loginItemStoreDisableKeepsPlistWhenLaunchctlDisableFails() throws {
+    try withLoginStore(failing: ["disable"]) { store, recorder, _ in
+        try store.set(true)
+        #expect(throws: LaunchctlRecorder.Failure(operation: "disable")) { try store.set(false) }
+        #expect(store.enabled)
+        #expect(recorder.calls == ["enable gui/501/com.zhuchenxi.ai-limit", "disable gui/501/com.zhuchenxi.ai-limit"])
+    }
+}
+
 @Test func legacyMigrationRejectsOversizedAndMalformedFiles() throws {
     try withPrefs { defaults, home in
         let baselineLanguage = Preferences(defaults: defaults, home: home).language

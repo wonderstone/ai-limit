@@ -80,49 +80,70 @@ struct Preferences {
     }
 }
 
+/// Static facade used by the app; every call builds a fresh production store so `Bundle.main` is read live.
 enum LoginItem {
-    private static let label = "com.zhuchenxi.ai-limit"
-    private static let executable = "/Applications/ai-limit.app/Contents/MacOS/ai-limit"
-    private static let home = FileManager.default.homeDirectoryForCurrentUser
-    private static let plist = home.appending(path: "Library/LaunchAgents/\(label).plist")
+    static var available: Bool { LoginItemStore().available }
+    static var enabled: Bool { LoginItemStore().enabled }
+    static func set(_ state: Bool) throws { try LoginItemStore().set(state) }
+}
 
-    static var available: Bool {
-        Bundle.main.executableURL?.resolvingSymlinksInPath().path == executable
+/// Login-item state and side effects with injectable home, executable, uid and `launchctl` runner.
+struct LoginItemStore: Sendable {
+    static let label = "com.zhuchenxi.ai-limit"
+    static let executable = "/Applications/ai-limit.app/Contents/MacOS/ai-limit"
+
+    let home: URL
+    let executablePath: String?
+    let uid: uid_t
+    let runLaunchctl: @Sendable (_ operation: String, _ target: String) throws -> Void
+
+    init(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        executablePath: String? = Bundle.main.executableURL?.resolvingSymlinksInPath().path,
+        uid: uid_t = getuid(),
+        runLaunchctl: @escaping @Sendable (_ operation: String, _ target: String) throws -> Void = { try LoginItemStore.launchctl($0, $1) }
+    ) {
+        self.home = home
+        self.executablePath = executablePath
+        self.uid = uid
+        self.runLaunchctl = runLaunchctl
     }
 
-    static var enabled: Bool { FileManager.default.fileExists(atPath: plist.path) }
+    var plist: URL { home.appending(path: "Library/LaunchAgents/\(Self.label).plist") }
+    var target: String { "gui/\(uid)/\(Self.label)" }
+    var available: Bool { executablePath == Self.executable }
+    var enabled: Bool { FileManager.default.fileExists(atPath: plist.path) }
 
-    static func set(_ state: Bool) throws {
+    func set(_ state: Bool) throws {
         guard available else { throw CocoaError(.featureUnsupported) }
-        let target = "gui/\(getuid())/\(label)"
         if state {
             let log = home.appending(path: ".ai-limit-launchd.log").path
             let definition: [String: Any] = [
-                "Label": label, "ProgramArguments": [executable], "RunAtLoad": true,
+                "Label": Self.label, "ProgramArguments": [Self.executable], "RunAtLoad": true,
                 "KeepAlive": false, "StandardOutPath": log, "StandardErrorPath": log,
             ]
             let data = try PropertyListSerialization.data(fromPropertyList: definition, format: .xml, options: 0)
             try FileManager.default.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: plist, options: .atomic)
             do {
-                try launchctl("enable", target)
+                try runLaunchctl("enable", target)
             } catch {
                 try? FileManager.default.removeItem(at: plist)
                 throw error
             }
         } else {
             // A bootout would also terminate this process when it was started at login.
-            try launchctl("disable", target)
+            try runLaunchctl("disable", target)
             do {
                 try FileManager.default.removeItem(at: plist)
             } catch {
-                try? launchctl("enable", target)
+                try? runLaunchctl("enable", target)
                 throw error
             }
         }
     }
 
-    private static func launchctl(_ operation: String, _ target: String) throws {
+    static func launchctl(_ operation: String, _ target: String) throws {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         task.arguments = [operation, target]
