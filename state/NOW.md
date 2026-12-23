@@ -1,14 +1,14 @@
 # 此刻
 
-更新：2026-12-23 19:05 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-23 20:36 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-生产双机（AirM4 与 Mac mini）均运行 `0.4.13 (406)`（`33620d2`）稳定在线；本轮常备打磨 5 张卡（`#45`–`#49`）已全部在两条隔离分支完成实现、本地全量验证并通过 Codex `--readonly` 独立生产复审 `PASS | blocking: 0`，`main` 业务代码未动，现呈 Tristan 拍板合入并双机发版 `0.4.14 (407)`：`polish/standby-45-47`（`cbd9c28`，`#45` `scripts/release_dual_mac.sh`、`#46` `menubar/Sources/AILimit/Preferences.swift` 59.1%->88.2%、`#47` `go-core/cmd/ai-limitd/main.go` 66.7%->88.6%，Codex R2 PASS）与 `polish/standby-48-49`（`072d4ab`，`#48` `menubar/Sources/AILimit/AppController.swift` 0%->37.37%、`#49` `go-core/internal/providers/codex_batches_cache.go` + `go-core/internal/engine/engine.go` 账号维度缓存隔离，Codex R3 PASS）。
+Tristan 拍板放行后，`#45`–`#49`（`30c871a`、`8bfe9da`）已全量合入 `main` 并随 `0.4.14 (407)` 经 `scripts/release_dual_mac.sh` 双机（AirM4 与 Mac mini）签名发版上线（看板 49/49 全部完成）：覆盖发版脚本固定生产路径与 `-600` 竞态防呆（`#45`）、`menubar/Sources/AILimit/Preferences.swift` 覆盖率 `59.14% -> 88.24%`（`#46`）、`go-core/cmd/ai-limitd/main.go` 覆盖率 `66.7% -> 88.6%`（`#47`）、`menubar/Sources/AILimit/AppController.swift` 依赖注入与无窗单测 `0% -> 37.37%`（`#48`）及 `go-core/internal/providers/codex_batches_cache.go` + `go-core/internal/engine/engine.go` 账号维度缓存水位隔离与不可读/他号缓存保护（`#49`），均过 Codex `--readonly` 独立生产复审 `PASS | blocking: 0`。
 
 ## 当前目标
 
-- 菜单栏、本地 API（`127.0.0.1:17655`）及签名 App 的白名单 `export-cookies` CLI 在 Air / Mini 两台稳定一致运行；待 Tristan 拍板后合入两条已过审常备打磨分支并双机发版 `0.4.14 (407)`。
+- 菜单栏、本地 API（`127.0.0.1:17655`）及签名 App 的白名单 `export-cookies` CLI 在 Air / Mini 两台稳定一致运行 `0.4.14 (407)`；保留 `~/Library/LaunchAgents/*.python.bak` 观察后顺手清理。
 
 ## 进行中
 
@@ -16,7 +16,7 @@
 
 ## 等你拍板
 
-- `#45`–`#49`（隔离分支 `polish/standby-45-47` @ `cbd9c28` 与 `polish/standby-48-49` @ `072d4ab`，均已通过 Codex 独立生产复审 `PASS | blocking: 0`）：是否合入 `main` 并通过 `scripts/release_dual_mac.sh` 双机发版 `0.4.14 (407)`。
+- 无
 
 ## 卡住
 
