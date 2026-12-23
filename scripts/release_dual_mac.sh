@@ -51,14 +51,11 @@ BUILD=$(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist")
 HEAD_SHA=$(git rev-parse HEAD)
 
 # Install from the verified archive on both hosts, with the same health check.
-deploy() (
+# Internal: every location is an explicit argument; only deploy() below calls it in a release.
+_deploy_app() (
   set -euo pipefail
-  local app="$1" attempt health expected_version expected_build open_err
-  local installed="${AI_LIMIT_DEPLOY_TARGET:-/Applications/ai-limit.app}"
-  local stage_root="${AI_LIMIT_DEPLOY_STAGE_DIR:-/Applications}"
-  local health_url="${AI_LIMIT_DEPLOY_HEALTH_URL:-http://127.0.0.1:17655/health}"
-  local poll_sleep="${AI_LIMIT_DEPLOY_POLL_SLEEP:-0.1}"
-  local retry_sleep="${AI_LIMIT_DEPLOY_RETRY_SLEEP:-1}"
+  local app="$1" installed="$2" stage_root="$3" health_url="$4" poll_sleep="$5" retry_sleep="$6"
+  local attempt health expected_version expected_build open_err
   local proc_pattern='^/Applications/ai-limit\.app/Contents/MacOS/ai-limit($| )'
   codesign --verify --deep --strict "$app"
   lipo "$app/Contents/MacOS/ai-limit" -verify_arch "$(uname -m)"
@@ -105,7 +102,7 @@ deploy() (
   expected_version=$(plutil -extract CFBundleShortVersionString raw "$installed/Contents/Info.plist")
   expected_build=$(plutil -extract CFBundleVersion raw "$installed/Contents/Info.plist")
   for ((attempt = 0; attempt < 20; attempt++)); do
-    if health=$(curl --max-time 2 -fsS "$health_url" 2>/dev/null) &&
+    if health=$(curl --max-time 2 -fsS -- "$health_url" 2>/dev/null) &&
       [[ "$(printf '%s' "$health" | plutil -extract status raw - 2>/dev/null)" == ready &&
          "$(printf '%s' "$health" | plutil -extract version raw - 2>/dev/null)" == "$expected_version" &&
          "$(printf '%s' "$health" | plutil -extract build raw - 2>/dev/null)" == "$expected_build" ]]; then
@@ -117,6 +114,11 @@ deploy() (
   echo "The installed ai-limitd did not report ready at $expected_version ($expected_build)." >&2
   exit 1
 )
+
+# Production entry point for both AirM4 and the Mini: target, staging and health URL are fixed.
+deploy() {
+  _deploy_app "$1" "/Applications/ai-limit.app" "/Applications" "http://127.0.0.1:17655/health" "0.1" "1"
+}
 
 if (( DO_PUSH )); then
   echo "==> Pushing main and syncing the Mini checkout"
@@ -137,7 +139,7 @@ deploy "$APP"
 echo "==> Installing and checking /health on $MINI_HOST"
 {
   printf '#!/usr/bin/env bash\n'
-  declare -f deploy
+  declare -f _deploy_app deploy
   printf 'deploy "$1"\n'
 } > "$RELEASE_STAGE/deploy.sh"
 COPYFILE_DISABLE=1 tar -czf - -C "$RELEASE_STAGE" ai-limit.app deploy.sh |

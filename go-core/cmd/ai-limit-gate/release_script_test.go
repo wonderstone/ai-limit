@@ -11,25 +11,42 @@ import (
 	"testing"
 )
 
-const releaseScript = "../../../scripts/release_dual_mac.sh"
+const (
+	releaseScript = "../../../scripts/release_dual_mac.sh"
+	testHealthURL = "http://127.0.0.1:1/health"
+)
 
-// extractDeploy returns the deploy() definition from release_dual_mac.sh.
-func extractDeploy(t *testing.T) string {
+func readReleaseScript(t *testing.T) string {
 	t.Helper()
 	data, err := os.ReadFile(releaseScript)
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := string(data)
-	start := strings.Index(text, "\ndeploy() (\n")
+	return string(data)
+}
+
+// extractFunc returns one top-level function definition, from "\n<header>\n" through "\n<closer>\n".
+func extractFunc(t *testing.T, text, header, closer string) string {
+	t.Helper()
+	start := strings.Index(text, "\n"+header+"\n")
 	if start < 0 {
-		t.Fatal("deploy() ( not found in release_dual_mac.sh")
+		t.Fatalf("%s not found in release_dual_mac.sh", header)
 	}
-	end := strings.Index(text[start:], "\n)\n")
+	end := strings.Index(text[start:], "\n"+closer+"\n")
 	if end < 0 {
-		t.Fatal("end of deploy() not found in release_dual_mac.sh")
+		t.Fatalf("end of %s not found in release_dual_mac.sh", header)
 	}
-	return text[start+1 : start+end+3]
+	return text[start+1 : start+end+len(closer)+2]
+}
+
+// extractDeploy returns the _deploy_app() and deploy() definitions from release_dual_mac.sh.
+func extractDeploy(t *testing.T) (helper, entry string) {
+	t.Helper()
+	text := readReleaseScript(t)
+	if strings.Contains(text, "AI_LIMIT_DEPLOY_") {
+		t.Fatal("release_dual_mac.sh must not read AI_LIMIT_DEPLOY_* overrides")
+	}
+	return extractFunc(t, text, "_deploy_app() (", ")"), extractFunc(t, text, "deploy() {", "}")
 }
 
 // Every external command deploy() calls that could touch the real machine is stubbed.
@@ -99,16 +116,21 @@ func runDeploy(t *testing.T, pgrepRunning, openFails string) deployRun {
 	target := filepath.Join(apps, "ai-limit.app")
 	writeFile(t, target, "Contents/MacOS/ai-limit", "old\n")
 
-	writeFile(t, root, "deploy.fn", extractDeploy(t))
-	// Mirror the Mac mini path: re-emit deploy with declare -f and run it standalone.
+	helper, entry := extractDeploy(t)
+	writeFile(t, root, "deploy.fn", helper+"\n"+entry)
+	// Mirror the Mac mini path: re-emit both functions with declare -f, then call the
+	// internal helper directly with temp-dir arguments (the fixed deploy() is never run here).
 	writeFile(t, root, "runner.sh", `set -euo pipefail
 source "$1"
-{ printf '#!/usr/bin/env bash\n'; declare -f deploy; printf 'deploy "$1"\n'; } > "$2"
-exec bash "$2" "$3"
+out="$2"
+shift 2
+{ printf '#!/usr/bin/env bash\n'; declare -f _deploy_app deploy; printf '_deploy_app "$@"\n'; } > "$out"
+exec bash "$out" "$@"
 `)
 
 	cmd := exec.Command("/bin/bash", filepath.Join(root, "runner.sh"),
-		filepath.Join(root, "deploy.fn"), filepath.Join(root, "deploy.sh"), app)
+		filepath.Join(root, "deploy.fn"), filepath.Join(root, "deploy.sh"),
+		app, target, apps, testHealthURL, "0.01", "0.02")
 	cmd.Dir = root
 	logPath := filepath.Join(root, "events.log")
 	cmd.Env = []string{
@@ -118,11 +140,6 @@ exec bash "$2" "$3"
 		"STUB_STATE=" + state,
 		"STUB_PGREP_RUNNING=" + pgrepRunning,
 		"STUB_OPEN_FAILS=" + openFails,
-		"AI_LIMIT_DEPLOY_TARGET=" + target,
-		"AI_LIMIT_DEPLOY_STAGE_DIR=" + apps,
-		"AI_LIMIT_DEPLOY_HEALTH_URL=http://127.0.0.1:1/health",
-		"AI_LIMIT_DEPLOY_POLL_SLEEP=0.01",
-		"AI_LIMIT_DEPLOY_RETRY_SLEEP=0.02",
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -191,6 +208,9 @@ func TestDeployWaitsForOldAppExit(t *testing.T) {
 	if r.count("open -a ") != 1 {
 		t.Fatalf("open should run once: %q", r.events)
 	}
+	if r.count("curl --max-time 2 -fsS -- "+testHealthURL) == 0 {
+		t.Fatalf("curl must receive the health URL after --: %q", r.events)
+	}
 }
 
 func TestDeployProceedsAfterBoundedWait(t *testing.T) {
@@ -235,19 +255,39 @@ func TestDeployFailsClosedWhenOpenKeepsFailing(t *testing.T) {
 	}
 }
 
+func TestReleaseScriptParses(t *testing.T) {
+	if out, err := exec.Command("/bin/bash", "-n", releaseScript).CombinedOutput(); err != nil {
+		t.Fatalf("bash -n release_dual_mac.sh: %v\n%s", err, out)
+	}
+}
+
 func TestDeployDefaultsMatchProduction(t *testing.T) {
-	fn := extractDeploy(t)
+	text := readReleaseScript(t)
+	if strings.Contains(text, "AI_LIMIT_DEPLOY_") {
+		t.Fatal("release_dual_mac.sh must not read AI_LIMIT_DEPLOY_* overrides")
+	}
+	helper, entry := extractDeploy(t)
+	wantCall := `_deploy_app "$1" "/Applications/ai-limit.app" "/Applications" "http://127.0.0.1:17655/health" "0.1" "1"`
+	if body := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(entry, "deploy() {\n"), "}\n")); body != wantCall {
+		t.Errorf("deploy() body = %q, want %q", body, wantCall)
+	}
 	for _, want := range []string{
-		`"${AI_LIMIT_DEPLOY_TARGET:-/Applications/ai-limit.app}"`,
-		`"${AI_LIMIT_DEPLOY_STAGE_DIR:-/Applications}"`,
-		`"${AI_LIMIT_DEPLOY_HEALTH_URL:-http://127.0.0.1:17655/health}"`,
-		`"${AI_LIMIT_DEPLOY_POLL_SLEEP:-0.1}"`,
-		`"${AI_LIMIT_DEPLOY_RETRY_SLEEP:-1}"`,
+		`local app="$1" installed="$2" stage_root="$3" health_url="$4" poll_sleep="$5" retry_sleep="$6"`,
+		`curl --max-time 2 -fsS -- "$health_url"`,
 		`'^/Applications/ai-limit\.app/Contents/MacOS/ai-limit($| )'`,
 		`lipo "$app/Contents/MacOS/ai-limit" -verify_arch "$(uname -m)"`,
 	} {
-		if !strings.Contains(fn, want) {
-			t.Errorf("deploy() lost production default %s", want)
+		if !strings.Contains(helper, want) {
+			t.Errorf("_deploy_app() lost %s", want)
+		}
+	}
+	for _, want := range []string{
+		"\ndeploy \"$APP\"\n",
+		"\n  declare -f _deploy_app deploy\n",
+		"\n  printf 'deploy \"$1\"\\n'\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("release entry points lost %q", want)
 		}
 	}
 }
