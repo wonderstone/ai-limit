@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -256,6 +257,116 @@ func TestEngineHonorsCodexBatchInvalidationWatermark(t *testing.T) {
 	if q := e.Quota(ctx, false, false); !q.CacheHit || codexCredits(q)["batches_source"] != "cached" {
 		t.Fatalf("newer inventory dropped from aggregate cache: %v", q.Providers["codex"])
 	}
+}
+
+// Codex R3 two-account case: an authoritative empty for account A must not
+// strip account B's valid cached batches from any engine cache, and the
+// account scope never appears on the returned rows.
+func TestEngineCodexInvalidationIsAccountScoped(t *testing.T) {
+	c := liveConfig(t)
+	c.ProviderTimeout = 10 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	var aRejected, bFails atomic.Bool
+	client := &http.Client{Transport: quotaTransport(func(r *http.Request) (*http.Response, error) {
+		reply := func(code int, body string) (*http.Response, error) {
+			return &http.Response{StatusCode: code, Header: http.Header{}, Request: r, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
+		usage := `{"rate_limit":{"primary_window":{"used_percent":10,"limit_window_seconds":18000}},"credits":{"balance":"1000","has_credits":true,"unlimited":false}}`
+		auth := r.Header.Get("Authorization")
+		switch {
+		case r.URL.Path == "/api/auth/session": // menu bar producer, signed in as B
+			return reply(200, `{"accessToken":"tokB","account":{"id":"acct_B"}}`)
+		case r.URL.Path == "/backend-api/codex/usage" && auth == "Bearer tokA":
+			if aRejected.Load() {
+				return reply(401, `{"detail":"unauthorized"}`)
+			}
+			return reply(200, usage)
+		case r.URL.Path == "/backend-api/codex/usage" && auth == "Bearer tokB":
+			return reply(200, usage)
+		case r.URL.Path == "/backend-api/accounts/acct_A/remaining_balance":
+			return reply(200, `{"balance":"1000","expiring_balance_details":[]}`)
+		case r.URL.Path == "/backend-api/accounts/acct_B/remaining_balance":
+			if bFails.Load() {
+				return reply(500, "sentinel")
+			}
+			exp := time.Now().Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+			return reply(200, `{"balance":"1000","expiring_balance_details":[{"amount_remaining":"1000","amount_granted":"1000","grant_type":"promotional_credit","expiry_date":"`+exp+`"}]}`)
+		}
+		return reply(404, "")
+	})}
+
+	// The menu bar producer seeds account B's batch file.
+	producer := liveRegistry(c, client, &MenuBridge{input: MenuInput{Profiles: []MenuProfile{{Profile: "Firefox", Headers: map[string]string{"chatgpt.com": "__Secure-next-auth.session-token=x"}}}}})
+	if p, err := producer.Providers["codex"].Collect(ctx, Options{}); err != nil || model.Obj(p["credits"])["batches_source"] != "live" {
+		t.Fatalf("producer seed: %v %v", p, err)
+	}
+
+	// ai-limitd: a direct read-only probe sees an authoritative empty for A.
+	liveFile(t, filepath.Join(c.ConfigDir, "browser-sessions.json"), `{"chatgpt.com":[{"token":"tokA","account_id":"acct_A"},{"token":"tokB","account_id":"acct_B"}]}`)
+	c.ProviderTimeout = 5 * time.Second
+	c.Deadline = 5 * time.Second
+	e := New(c, newLiveRegistry(c, client))
+	t.Cleanup(e.Close)
+	if p := e.Provider(ctx, "codex", true); p["available"] != true || model.Obj(p["credits"])["batches_source"] != nil {
+		t.Fatalf("account A direct probe: %v", p)
+	}
+
+	// A's session is rejected; the daemon falls through to B, whose usage
+	// succeeds while remaining_balance fails.
+	aRejected.Store(true)
+	bFails.Store(true)
+	preserved := func(t *testing.T, q model.Quota) {
+		t.Helper()
+		p := q.Providers["codex"]
+		credits := model.Obj(p["credits"])
+		batches := model.List(credits["batches"])
+		if p["available"] != true || credits["balance"] != "1000" || credits["batches_source"] != "cached" || len(batches) != 1 {
+			t.Fatalf("account B cached batches stripped: %v", p)
+		}
+		if n, _ := model.Number(model.Obj(batches[0])["remaining"]); n != 1000 {
+			t.Fatalf("account B batch remaining %v", batches[0])
+		}
+		if credits["next_expiring_tranche"] == nil || p["next_expiring_tranche"] == nil {
+			t.Fatalf("account B tranche lost: %v", p)
+		}
+		for _, r := range []row{p, credits} {
+			for _, k := range []string{"account_id", "_batches_account"} {
+				if _, ok := r[k]; ok {
+					t.Fatalf("account scope leaked (%s): %v", k, r)
+				}
+			}
+		}
+		if bytes.Contains(must(t, q), []byte("acct_")) {
+			t.Fatalf("account id leaked into quota JSON: %s", must(t, q))
+		}
+	}
+	q := e.Quota(ctx, false, true)
+	if q.CacheHit {
+		t.Fatal("fresh quota served from aggregate cache")
+	}
+	preserved(t, q)
+	q = e.Quota(ctx, false, false)
+	if !q.CacheHit {
+		t.Fatal("aggregate cache missed")
+	}
+	preserved(t, q)
+	if q = e.Quota(ctx, false, true); model.Obj(q.Providers["codex"]["cache"])["status"] != "hit" {
+		t.Fatalf("want codex memory cache hit: %v", q.Providers["codex"]["cache"])
+	}
+	preserved(t, q)
+	if p := e.CachedProvider(ctx, "codex"); model.Obj(p["credits"])["batches_source"] != "cached" {
+		t.Fatalf("cached provider stripped account B batches: %v", p)
+	}
+}
+
+func must(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 // Quota reapplies the cached-batch cutoff after waiting for api_credits, so a

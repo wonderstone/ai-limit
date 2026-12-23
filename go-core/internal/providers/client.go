@@ -38,6 +38,10 @@ type Client struct {
 	// at or before it are refused, even when the client may not delete them.
 	codexMu          sync.Mutex
 	codexInvalidated map[string]time.Time
+	// codexBatchOrigin maps each cached batch observation this client served
+	// (UnixNano) to its account, so invalidation stays account-scoped without
+	// putting the account on any row. "" marks an ambiguous instant.
+	codexBatchOrigin map[int64]string
 }
 
 // Session belongs to one origin and one account. CacheDir, LogDir and CLIPath

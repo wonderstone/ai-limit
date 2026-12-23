@@ -113,13 +113,59 @@ func (c *Client) codexInvalidatedAt(id string) (time.Time, bool) {
 	return t, ok
 }
 
+// codexBatchOriginCap bounds the provenance map; an evicted observation
+// falls back to the all-accounts check, which fails closed.
+const codexBatchOriginCap = 64
+
+// noteCodexBatchOrigin records that this client served cached batches
+// observed at obs for account id. Entries past the cache TTL are pruned:
+// engine rows that old have already lost their batches.
+func (c *Client) noteCodexBatchOrigin(obs time.Time, id string, now time.Time) {
+	c.codexMu.Lock()
+	defer c.codexMu.Unlock()
+	if c.codexBatchOrigin == nil {
+		c.codexBatchOrigin = map[int64]string{}
+	}
+	cutoff := now.Add(-CodexBatchesCacheTTL).UnixNano()
+	for k := range c.codexBatchOrigin {
+		if k < cutoff {
+			delete(c.codexBatchOrigin, k)
+		}
+	}
+	key := obs.UnixNano()
+	if prev, ok := c.codexBatchOrigin[key]; ok {
+		if prev != id {
+			c.codexBatchOrigin[key] = "" // two accounts at one instant: unscoped
+		}
+		return
+	}
+	if len(c.codexBatchOrigin) >= codexBatchOriginCap {
+		oldest := key
+		for k := range c.codexBatchOrigin {
+			oldest = min(oldest, k)
+		}
+		delete(c.codexBatchOrigin, oldest)
+		if oldest == key {
+			return
+		}
+	}
+	c.codexBatchOrigin[key] = id
+}
+
 // CodexBatchInvalidated reports whether a cached batch observation at obs
 // is at or older than an authoritative empty/zero credit observation on
 // this client. Engine caches use it so a row assembled before the
-// invalidation cannot keep serving the older inventory.
+// invalidation cannot keep serving the older inventory. When this client
+// served that observation, only its own account's watermark applies, so
+// another account's empty read cannot strip it; an unknown observation
+// (widget snapshot, disk payload) is checked against every account.
 func (c *Client) CodexBatchInvalidated(obs time.Time) bool {
 	c.codexMu.Lock()
 	defer c.codexMu.Unlock()
+	if id := c.codexBatchOrigin[obs.UnixNano()]; id != "" {
+		inv, ok := c.codexInvalidated[id]
+		return ok && !obs.After(inv)
+	}
 	for _, inv := range c.codexInvalidated {
 		if !obs.After(inv) {
 			return true
@@ -192,5 +238,6 @@ func (c *Client) cachedCodexCredits(credits Data, dir, id string, now time.Time)
 	}
 	enriched["batches_source"] = "cached"
 	enriched["batches_observed_at"] = cache.Observed
+	c.noteCodexBatchOrigin(obs, id, now)
 	return enriched
 }

@@ -503,3 +503,46 @@ func TestCodexBatchInvalidatedWatermark(t *testing.T) {
 		t.Fatal("watermark comparison")
 	}
 }
+
+// An observation this client served for one account is only invalidated by
+// that account's watermark; unknown or ambiguous observations stay unscoped.
+func TestCodexBatchInvalidatedAccountScoped(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	obsA, obsB, unknown := now.Add(-3*time.Hour), now.Add(-2*time.Hour), now.Add(-90*time.Minute)
+	c := &Client{}
+	c.noteCodexBatchOrigin(obsA, "acct_A", now)
+	c.noteCodexBatchOrigin(obsB, "acct_B", now)
+	c.clearCodexBatchesCache(Session{CacheReadOnly: true}, "acct_A", now.Add(-time.Hour))
+	if !c.CodexBatchInvalidated(obsA) {
+		t.Fatal("same-account observation not invalidated")
+	}
+	if c.CodexBatchInvalidated(obsB) {
+		t.Fatal("other account's empty read invalidated acct_B batches")
+	}
+	if !c.CodexBatchInvalidated(unknown) {
+		t.Fatal("unknown observation must use the all-accounts check")
+	}
+	c.noteCodexBatchOrigin(obsB, "acct_A", now) // same instant, second account
+	if !c.CodexBatchInvalidated(obsB) {
+		t.Fatal("ambiguous observation must use the all-accounts check")
+	}
+	c.clearCodexBatchesCache(Session{CacheReadOnly: true}, "acct_B", now)
+	c.noteCodexBatchOrigin(now.Add(-time.Minute), "acct_B", now)
+	if !c.CodexBatchInvalidated(now.Add(-time.Minute)) {
+		t.Fatal("acct_B watermark ignored")
+	}
+
+	// Pruning and the cap keep the map bounded; evicted entries fail closed.
+	c = &Client{}
+	c.noteCodexBatchOrigin(now.Add(-CodexBatchesCacheTTL-time.Minute), "acct_B", now.Add(-CodexBatchesCacheTTL))
+	for i := range codexBatchOriginCap + 5 {
+		c.noteCodexBatchOrigin(now.Add(-time.Duration(i)*time.Second), "acct_B", now)
+	}
+	if n := len(c.codexBatchOrigin); n != codexBatchOriginCap {
+		t.Fatalf("origin map size %d, want %d", n, codexBatchOriginCap)
+	}
+	c.clearCodexBatchesCache(Session{CacheReadOnly: true}, "acct_A", now)
+	if c.CodexBatchInvalidated(now) || !c.CodexBatchInvalidated(now.Add(-time.Duration(codexBatchOriginCap+4)*time.Second)) {
+		t.Fatal("kept entry should be scoped, evicted entry unscoped")
+	}
+}
