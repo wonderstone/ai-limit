@@ -1,14 +1,14 @@
 # 此刻
 
-更新：2026-12-23 20:36 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-24 21:48 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-Tristan 拍板放行后，`#45`–`#49`（`30c871a`、`8bfe9da`）已全量合入 `main` 并随 `0.4.14 (407)` 经 `scripts/release_dual_mac.sh` 双机（AirM4 与 Mac mini）签名发版上线（看板 49/49 全部完成）：覆盖发版脚本固定生产路径与 `-600` 竞态防呆（`#45`）、`menubar/Sources/AILimit/Preferences.swift` 覆盖率 `59.14% -> 88.24%`（`#46`）、`go-core/cmd/ai-limitd/main.go` 覆盖率 `66.7% -> 88.6%`（`#47`）、`menubar/Sources/AILimit/AppController.swift` 依赖注入与无窗单测 `0% -> 37.37%`（`#48`）及 `go-core/internal/providers/codex_batches_cache.go` + `go-core/internal/engine/engine.go` 账号维度缓存水位隔离与不可读/他号缓存保护（`#49`），均过 Codex `--readonly` 独立生产复审 `PASS | blocking: 0`。
+`#50`（`2388895`，修复 Mac mini 上 Google Antigravity 额度每 5 分钟间歇丢失）已过 Codex `--readonly` 生产复审 `PASS | blocking: 0` 并随 `0.4.15 (408)` 经 `scripts/release_dual_mac.sh` 双机（AirM4 与 Mac mini）签名发版上线（看板 50/50 全部完成）：`go-core/internal/providers/google_pty.go` 改为无条件注入 `TERM=dumb`（禁止 `agy` 进入 `altScreen=true` 差分重绘丢第 3 个百分比桶）、剥离 `SSH_CLIENT`/`SSH_CONNECTION`/`SSH_TTY`（防止经 SSH 重启后误切文件令牌库），并将 PTY 视口扩至 `60×100` 一屏容纳完整面板，配套 `go-core/internal/providers/google_pty_test.go` 回归单测。
 
 ## 当前目标
 
-- 菜单栏、本地 API（`127.0.0.1:17655`）及签名 App 的白名单 `export-cookies` CLI 在 Air / Mini 两台稳定一致运行 `0.4.14 (407)`；保留 `~/Library/LaunchAgents/*.python.bak` 观察后顺手清理。
+- 菜单栏、本地 API（`127.0.0.1:17655`）及签名 App 的白名单 `export-cookies` CLI 在 Air / Mini 两台稳定一致运行 `0.4.15 (408)`；保留 `~/Library/LaunchAgents/*.python.bak` 观察后顺手清理。
 
 ## 进行中
 
