@@ -17,6 +17,22 @@ import (
 
 var agyPrompt = regexp.MustCompile(`(?:^|\n)>\s*(?:\n|$)`)
 
+// agyEnv forces TERM=dumb so agy renders linearly (altScreen=false) instead of
+// curses redraws that drop quota rows, and strips SSH session markers so agy
+// keeps using the macOS Keychain when ai-limit was started over SSH.
+func agyEnv(base []string) []string {
+	env := make([]string, 0, len(base)+1)
+	for _, kv := range base {
+		key, _, _ := strings.Cut(kv, "=")
+		switch key {
+		case "TERM", "SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "TERM=dumb")
+}
+
 // runAgyCLI reads only /usage. A trust prompt needs the operator's decision,
 // so never approve it silently or persist a raw terminal transcript.
 func runAgyCLI(ctx context.Context, path string, now func() time.Time) (Data, error) {
@@ -37,7 +53,9 @@ func runAgyCLI(ctx context.Context, path string, now func() time.Time) (Data, er
 	if err != nil {
 		return nil, fail("agy_pty_open_failed", false)
 	}
-	size := [4]uint16{30, 100}
+	// 60 rows fits the full 33-line Models & Quota panel on one screen; the
+	// PageDown loop below stays as a fallback if the panel grows.
+	size := [4]uint16{60, 100}
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, slave.Fd(), syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&size[0])))
 	if errno != 0 {
 		slave.Close()
@@ -45,9 +63,7 @@ func runAgyCLI(ctx context.Context, path string, now func() time.Time) (Data, er
 	}
 	cmd := exec.CommandContext(ctx, path)
 	cmd.Dir, _ = os.UserHomeDir()
-	if os.Getenv("TERM") == "" {
-		cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	}
+	cmd.Env = agyEnv(os.Environ())
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	err = cmd.Start()
 	slave.Close()
