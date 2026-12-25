@@ -3,6 +3,8 @@ package providers
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -105,20 +107,12 @@ func (c *Client) RunningHubStatus(ctx context.Context, s Session, withExpiry boo
 	}
 	result["base_url"] = base
 	if withExpiry {
-		expiry, err := c.runningHubOptionalExpiry(ctx, s)
+		expiry, err := c.runningHubOptionalExpiry(ctx, s, result["remain_points"])
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		if err == nil && expiry != nil {
-			if expiry["points_expiry_source"] == "cached" && !RunningHubBatchesMatch(expiry["point_batches"], result["remain_points"]) {
-				if fifo := runningHubFIFOSummary(runningHubDataSlice(expiry["point_batches"]), str(expiry["points_expiry_observed_at"]), result["remain_points"], c.now()); fifo != nil {
-					maps.Copy(result, fifo)
-				} else {
-					result["points_expiry_source"] = "stale_mismatch"
-				}
-			} else {
-				maps.Copy(result, expiry)
-			}
+			maps.Copy(result, expiry)
 		}
 	}
 	return result, nil
@@ -133,14 +127,14 @@ const (
 // hanging pointRecords call can never discard an already-read wallet. When
 // the bounded lookup fails while the parent is still alive, it falls back to
 // the on-disk batch cache.
-func (c *Client) runningHubOptionalExpiry(ctx context.Context, s Session) (Data, error) {
+func (c *Client) runningHubOptionalExpiry(ctx context.Context, s Session, livePoints any) (Data, error) {
 	budget := runningHubExpiryBudget
 	if d, ok := ctx.Deadline(); ok {
 		budget = min(budget, time.Until(d)-runningHubExpiryHeadroom)
 	}
 	if budget > 0 {
 		child, cancel := context.WithTimeout(ctx, budget)
-		expiry, err := c.RunningHubPointsExpiry(child, s)
+		expiry, err := c.runningHubPointsExpiry(child, s, livePoints)
 		cancel()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -149,11 +143,11 @@ func (c *Client) runningHubOptionalExpiry(ctx context.Context, s Session) (Data,
 			return expiry, nil
 		}
 	}
-	cache, err := loadRunningHubCache(s.CacheDir)
+	cache, err := loadRunningHubCache(s.CacheDir, s.Token)
 	if err != nil || cache.Batches == nil {
 		return nil, err
 	}
-	return runningHubSummary(cache.Batches, cache.Observed, "cached", c.now()), nil
+	return runningHubCachedSummary(cache, livePoints, c.now()), nil
 }
 
 // RunningHubBatchesMatch also validates batches supplied by the widget bridge.
@@ -230,7 +224,13 @@ func (c *Client) runningHubRecords(ctx context.Context, base, token string) ([]a
 			return nil, fail("runninghub_site_expired", true)
 		}
 		d := obj(reply["data"])
-		items := arr(d["records"])
+		if d == nil {
+			return nil, fail("runninghub_invalid_records", false)
+		}
+		items, ok := d["records"].([]any)
+		if !ok {
+			return nil, fail("runninghub_invalid_records", false)
+		}
 		records = append(records, items...)
 		if len(items) == 0 || float64(page) >= num(d["pages"]) {
 			break
@@ -239,24 +239,111 @@ func (c *Client) runningHubRecords(ctx context.Context, base, token string) ([]a
 	return records, nil
 }
 
+type runningHubBatchEntry struct {
+	batch     Data
+	remaining float64
+	hasExpiry bool
+	expiresAt time.Time
+	canonical string
+}
+
+func canonicalRFC3339(raw string) (time.Time, string, bool) {
+	if raw == "" {
+		return time.Time{}, "", false
+	}
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, "", false
+	}
+	utc := t.UTC()
+	return utc, utc.Format(time.RFC3339), true
+}
+
+func runningHubAccountHash(apiKey string) string {
+	trimmed := strings.TrimSpace(apiKey)
+	if trimmed == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	return hex.EncodeToString(sum[:8])
+}
+
+func sortRunningHubEntries(entries []runningHubBatchEntry) {
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].hasExpiry != entries[j].hasExpiry {
+			return entries[i].hasExpiry
+		}
+		if !entries[i].hasExpiry {
+			return false
+		}
+		return entries[i].expiresAt.Before(entries[j].expiresAt)
+	})
+}
+
+func runningHubActiveBatchesMatch(batches []Data, livePoints any) bool {
+	if livePoints == nil {
+		return true
+	}
+	points, ok := number(livePoints)
+	_, text := livePoints.(string)
+	if !ok || text || points < 0 {
+		return false
+	}
+	if points == 0 {
+		return len(batches) == 0
+	}
+	return RunningHubBatchesMatch(batches, livePoints)
+}
+
+func runningHubCachedSummary(cache runningHubCache, livePoints any, now time.Time) Data {
+	summary := runningHubSummary(cache.Batches, cache.Observed, "cached", now)
+	if livePoints == nil || RunningHubBatchesMatch(summary["point_batches"], livePoints) {
+		return summary
+	}
+	if fifo := runningHubFIFOSummary(cache.Batches, cache.Observed, livePoints, now); fifo != nil {
+		return fifo
+	}
+	return Data{"points_expiry_source": "stale_mismatch"}
+}
+
 func runningHubSummary(batches []Data, observed, source string, now time.Time) Data {
-	live := []Data{}
-	var next, amount any
+	entries := make([]runningHubBatchEntry, 0, len(batches))
 	for _, b := range batches {
 		expiry := str(b["expires_at"])
-		t, err := time.Parse(time.RFC3339, expiry)
-		if err == nil && !t.After(now) {
+		if t, canonical, ok := canonicalRFC3339(expiry); ok {
+			if !t.After(now) {
+				continue
+			}
+			item := b
+			if expiry != canonical {
+				item = maps.Clone(b)
+				item["expires_at"] = canonical
+			}
+			entries = append(entries, runningHubBatchEntry{
+				batch:     item,
+				hasExpiry: true,
+				expiresAt: t,
+				canonical: canonical,
+			})
 			continue
 		}
-		live = append(live, b)
-		if expiry == "" {
+		entries = append(entries, runningHubBatchEntry{batch: b})
+	}
+	sortRunningHubEntries(entries)
+	live := make([]Data, 0, len(entries))
+	var next, amount any
+	var nextTime time.Time
+	for _, e := range entries {
+		live = append(live, e.batch)
+		if !e.hasExpiry {
 			continue
 		}
 		if next == nil {
-			next = expiry
+			next = e.canonical
+			nextTime = e.expiresAt
 		}
-		if expiry == next {
-			amount = num(amount) + num(b["remaining"])
+		if e.expiresAt.Equal(nextTime) {
+			amount = num(amount) + num(e.batch["remaining"])
 		}
 	}
 	if amount != nil {
@@ -290,7 +377,8 @@ func runningHubDataSlice(v any) []Data {
 // runningHubFIFOSummary derives spend-only earliest-expiry-first (FIFO) batch
 // balances when the site token has expired and live points dropped below the
 // cached total. Every validation check fails closed (nil) so top-ups, stale
-// caches, malformed data, or undated-only balances still report stale_mismatch.
+// caches, expired boundaries, malformed data, or undated-only balances still
+// report stale_mismatch.
 func runningHubFIFOSummary(batches []Data, observed string, live any, now time.Time) Data {
 	if observed == "" {
 		return nil
@@ -303,7 +391,7 @@ func runningHubFIFOSummary(batches []Data, observed string, live any, now time.T
 	if _, text := live.(string); !ok || text || livePoints <= 0 {
 		return nil
 	}
-	active := make([]Data, 0, len(batches))
+	active := make([]runningHubBatchEntry, 0, len(batches))
 	activeSum := 0.0
 	for _, b := range batches {
 		if b == nil {
@@ -314,36 +402,33 @@ func runningHubFIFOSummary(batches []Data, observed string, live any, now time.T
 		if _, text := remVal.(string); !ok || text || rem < 0 {
 			return nil
 		}
-		var expiry string
+		entry := runningHubBatchEntry{batch: b, remaining: rem}
 		if rawExpiry, exists := b["expires_at"]; exists && rawExpiry != nil {
 			s, isStr := rawExpiry.(string)
 			if !isStr {
 				return nil
 			}
-			expiry = s
-		}
-		if expiry != "" {
-			t, err := time.Parse(time.RFC3339, expiry)
-			if err != nil {
-				return nil
+			if s != "" {
+				t, canonical, ok := canonicalRFC3339(s)
+				if !ok || !t.After(now) {
+					return nil
+				}
+				entry.hasExpiry = true
+				entry.expiresAt = t
+				entry.canonical = canonical
 			}
-			if !t.After(now) {
-				continue
-			}
 		}
-		active = append(active, b)
+		active = append(active, entry)
 		activeSum += rem
 	}
 	if math.IsInf(activeSum, 0) || activeSum <= 0 || livePoints >= activeSum {
 		return nil
 	}
-	sort.SliceStable(active, func(i, j int) bool {
-		return cmp.Or(str(active[i]["expires_at"]), "9999") < cmp.Or(str(active[j]["expires_at"]), "9999")
-	})
+	sortRunningHubEntries(active)
 	spent := activeSum - livePoints
 	deducted := make([]Data, 0, len(active))
-	for _, b := range active {
-		rem := num(b["remaining"])
+	for _, entry := range active {
+		rem := entry.remaining
 		if spent > 0 {
 			take := min(rem, spent)
 			rem = decimalRound(rem-take, 3)
@@ -352,8 +437,11 @@ func runningHubFIFOSummary(batches []Data, observed string, live any, now time.T
 			rem = decimalRound(rem, 3)
 		}
 		if rem > 0 {
-			cloned := maps.Clone(b)
+			cloned := maps.Clone(entry.batch)
 			cloned["remaining"] = rem
+			if entry.hasExpiry {
+				cloned["expires_at"] = entry.canonical
+			}
 			deducted = append(deducted, cloned)
 		}
 	}
@@ -365,8 +453,9 @@ func runningHubFIFOSummary(batches []Data, observed string, live any, now time.T
 }
 
 type runningHubCache struct {
-	Observed string `json:"observed_at"`
-	Batches  []Data `json:"batches"`
+	Observed    string `json:"observed_at"`
+	AccountHash string `json:"account_hash,omitempty"`
+	Batches     []Data `json:"batches"`
 }
 
 func saveRunningHubCache(dir string, cache runningHubCache) {
@@ -384,7 +473,7 @@ func saveRunningHubCache(dir string, cache runningHubCache) {
 	}
 }
 
-func loadRunningHubCache(dir string) (runningHubCache, error) {
+func loadRunningHubCache(dir, apiKey string) (runningHubCache, error) {
 	var cache runningHubCache
 	if dir == "" {
 		return cache, nil
@@ -400,6 +489,9 @@ func loadRunningHubCache(dir string) (runningHubCache, error) {
 	b, err := readBounded(f, 5<<20)
 	if err != nil || json.Unmarshal(b, &cache) != nil || cache.Batches == nil {
 		return runningHubCache{}, fail("runninghub_invalid_cache", false)
+	}
+	if accountHash := runningHubAccountHash(apiKey); cache.AccountHash != "" && accountHash != "" && cache.AccountHash != accountHash {
+		return runningHubCache{}, nil
 	}
 	return cache, nil
 }
@@ -429,6 +521,10 @@ func runningHubSiteTokens(s Session) []string {
 // only when CacheDir is supplied and CacheReadOnly is false. Scope that
 // directory to one account.
 func (c *Client) RunningHubPointsExpiry(ctx context.Context, s Session) (Data, error) {
+	return c.runningHubPointsExpiry(ctx, s, nil)
+}
+
+func (c *Client) runningHubPointsExpiry(ctx context.Context, s Session, livePoints any) (Data, error) {
 	ctx, cancel := c.deadline(ctx)
 	defer cancel()
 	base, err := runningHubBase(s)
@@ -440,21 +536,31 @@ func (c *Client) RunningHubPointsExpiry(ctx context.Context, s Session) (Data, e
 			return nil, ctx.Err()
 		}
 		records, err := c.runningHubRecords(ctx, base, token)
-		if err == nil {
-			now := c.now().UTC()
-			cache := runningHubCache{Observed: now.Format(time.RFC3339Nano), Batches: runningHubBatches(records)}
-			if !s.CacheReadOnly {
-				saveRunningHubCache(s.CacheDir, cache)
-			}
-			return runningHubSummary(cache.Batches, cache.Observed, "browser live", now), nil
+		if err != nil {
+			continue
 		}
+		now := c.now().UTC()
+		observed := now.Format(time.RFC3339Nano)
+		summary := runningHubSummary(runningHubBatches(records), observed, "browser live", now)
+		active := runningHubDataSlice(summary["point_batches"])
+		if !runningHubActiveBatchesMatch(active, livePoints) {
+			continue
+		}
+		if !s.CacheReadOnly {
+			saveRunningHubCache(s.CacheDir, runningHubCache{
+				Observed:    observed,
+				AccountHash: runningHubAccountHash(s.Token),
+				Batches:     active,
+			})
+		}
+		return summary, nil
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	cache, err := loadRunningHubCache(s.CacheDir)
+	cache, err := loadRunningHubCache(s.CacheDir, s.Token)
 	if err != nil || cache.Batches == nil {
 		return nil, err
 	}
-	return runningHubSummary(cache.Batches, cache.Observed, "cached", c.now()), nil
+	return runningHubCachedSummary(cache, livePoints, c.now()), nil
 }

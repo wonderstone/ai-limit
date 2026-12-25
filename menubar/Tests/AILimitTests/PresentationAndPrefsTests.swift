@@ -381,6 +381,37 @@ private func batches(_ count: Int, grantType: String? = nil, sourced: Bool = fal
      "next_expiring_tranche":{"remaining":1000,"expires_at":"\(futureISO)"}}
     """)
     #expect(pairs(view("en").provider(.runninghub, cachedFifo)) == ["Points=5,000", "Expiring next=1,000.00"])
+
+    // Invalid expiry dates under stale_mismatch must still show the sync hint and suppress broken tranches.
+    let badNextExpiry = try record("""
+    {"remain_points":5000,"points_expiry_source":"stale_mismatch","points_next_expiry":"bad-date"}
+    """)
+    #expect(pairs(view("en").provider(.runninghub, badNextExpiry)) == [
+        "Points=5,000", "Points expiry=Open site to sync",
+    ])
+    #expect(pairs(view("zh").provider(.runninghub, badNextExpiry)) == [
+        "积分=5,000", "积分到期=打开官网同步",
+    ])
+
+    let malformedTranche = try record("""
+    {"remain_points":5000,"points_expiry_source":"stale_mismatch",
+     "next_expiring_tranche":{"remaining":500,"expires_at":"bad-date","urgency":"red"}}
+    """)
+    #expect(pairs(view("en").provider(.runninghub, malformedTranche)) == [
+        "Points=5,000", "Points expiry=Open site to sync",
+    ])
+    #expect(pairs(view("zh").provider(.runninghub, malformedTranche)) == [
+        "积分=5,000", "积分到期=打开官网同步",
+    ])
+
+    // Non-stale_mismatch tranche with invalid date drops the broken date detail cleanly.
+    let invalidNonStale = try record("""
+    {"remain_points":5000,
+     "next_expiring_tranche":{"remaining":500,"expires_at":"bad-date","urgency":"red"}}
+    """)
+    let invalidLines = view("en").provider(.runninghub, invalidNonStale)
+    #expect(pairs(invalidLines) == ["Points=5,000", "Expiring next=500.00"])
+    #expect(invalidLines.last?.detail == nil)
 }
 
 @Test func cloudflareShowsTotalAndPerAccountBalances() throws {

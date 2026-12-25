@@ -246,3 +246,82 @@ func TestLiveRegistryRunningHubMultiProfileFallback(t *testing.T) {
 		t.Fatalf("expected producer to persist 0600 points cache, got info=%v err=%v", info, err)
 	}
 }
+
+func TestLiveRegistryRunningHubSkipsMismatchedAccountProfile(t *testing.T) {
+	c := liveConfig(t)
+	liveFile(t, filepath.Join(c.ConfigDir, "runninghub_api_key"), "PRIVATE-rh-acct-a")
+
+	producer := &MenuBridge{
+		path:  filepath.Join(c.Home, ".ai-limit-menubar-cache.json"),
+		pages: store.Pages{Dir: c.ConfigDir},
+		input: MenuInput{Profiles: []MenuProfile{
+			{
+				Profile: "Chrome/Default",
+				Headers: map[string]string{"www.runninghub.ai": `Rh-Accesstoken=acct-b-token`},
+			},
+			{
+				Profile: "Chrome Canary/Default",
+				Headers: map[string]string{"www.runninghub.ai": `Rh-Accesstoken=acct-a-token`},
+			},
+		}},
+	}
+
+	var attempts []string
+	client := &http.Client{Transport: quotaTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Body != nil {
+			defer r.Body.Close()
+		}
+		switch r.URL.Path {
+		case "/uc/openapi/accountStatus":
+			return &http.Response{
+				StatusCode: 200,
+				Header:     http.Header{},
+				Request:    r,
+				Body:       io.NopCloser(strings.NewReader(`{"code":"0","data":{"remainMoney":"4.3470","currency":"CNY","remainPoint":1000}}`)),
+			}, nil
+		case "/uc/bill/v2/pointRecords":
+			auth := r.Header.Get("Authorization")
+			attempts = append(attempts, auth)
+			switch auth {
+			case "Bearer acct-b-token":
+				return &http.Response{
+					StatusCode: 200,
+					Header:     http.Header{},
+					Request:    r,
+					Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{"pages":1,"records":[
+						{"remainedUnit":"500000","amountUnit":500000,"sourceTypeDesc":"other-acct","gainTime":"2026-12-01 10:00:00","expiredTime":"2099-01-10 22:00:00"}
+					]}}`)),
+				}, nil
+			case "Bearer acct-a-token":
+				return &http.Response{
+					StatusCode: 200,
+					Header:     http.Header{},
+					Request:    r,
+					Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{"pages":1,"records":[
+						{"remainedUnit":"600000","amountUnit":600000,"sourceTypeDesc":"acct-a-early","gainTime":"2026-12-01 10:00:00","expiredTime":"2099-01-15 22:00:00"},
+						{"remainedUnit":"400000","amountUnit":400000,"sourceTypeDesc":"acct-a-late","gainTime":"2026-12-01 10:00:00","expiredTime":"2099-02-15 22:00:00"}
+					]}}`)),
+				}, nil
+			default:
+				t.Fatalf("unexpected Authorization header %q", auth)
+			}
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+		return nil, nil
+	})}
+
+	reg := liveRegistry(c, client, producer)
+	got, err := reg.Providers["runninghub"].Collect(t.Context(), Options{})
+	if err != nil {
+		t.Fatalf("runninghub collect failed: %v", err)
+	}
+	if got["available"] != true || got["points_expiry_source"] != "browser live" ||
+		got["points_next_expiry"] != "2099-01-15T14:00:00Z" || got["points_expiring_next"] != 600.0 ||
+		len(list(got["point_batches"])) != 2 {
+		t.Fatalf("expected Account B profile rejected and Account A Canary profile used, got %#v", got)
+	}
+	if !slices.Equal(attempts, []string{"Bearer acct-b-token", "Bearer acct-a-token"}) {
+		t.Fatalf("unexpected attempt order: %v", attempts)
+	}
+}

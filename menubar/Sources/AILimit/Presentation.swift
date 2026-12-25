@@ -95,6 +95,25 @@ struct ReadingPresentation {
         return active[0]
     }
 
+    /// Valid parsed expiry value for a RunningHub reading (`tranche.expires_at` preferred when `remaining > 0`).
+    static func runningHubValidExpiry(_ reading: Record) -> JSONValue? {
+        let tranche = reading.object("next_expiring_tranche")
+        let remaining = tranche.number("remaining") ?? 0
+        let trancheExpiry = tranche.value("expires_at").flatMap { $0.date != nil ? $0 : nil }
+        let fallbackExpiry = reading.value("points_next_expiry").flatMap { $0.date != nil ? $0 : nil }
+        return remaining > 0 ? trancheExpiry ?? fallbackExpiry : fallbackExpiry ?? trancheExpiry
+    }
+
+    /// True when RunningHub reports `stale_mismatch` without any valid expiry date or dated active batch.
+    static func runningHubNeedsExpirySync(_ reading: Record, now: Date = .now) -> Bool {
+        guard reading.text("points_expiry_source") == "stale_mismatch" else { return false }
+        guard runningHubValidExpiry(reading) == nil else { return false }
+        let datedBatches = activeGrants(reading.list("point_batches"), now: now).filter {
+            $0.value("expires_at")?.date != nil
+        }
+        return datedBatches.isEmpty
+    }
+
     func isStale(_ reading: Record) -> Bool {
         let status = reading.text("status") ?? reading.object("cache").text("status")
         return status?.contains("stale") == true || reading.flag("cache_stale")
@@ -220,19 +239,16 @@ struct ReadingPresentation {
                 count(labels("Active tasks", "运行任务"), reading.number("current_task_counts")),
             ]
             let batches = Self.activeGrants(reading.list("point_batches"), now: now)
-            if batches.count > 1 {
+            if Self.runningHubNeedsExpirySync(reading, now: now) {
+                rows.append(QuotaLine(label: labels("Points expiry", "积分到期"),
+                                      value: labels("Open site to sync", "打开官网同步")))
+            } else if batches.count > 1 {
                 rows += cappedBatches(batches) { batch in
                     guard let rem = batch.number("remaining") else { return nil }
                     return QuotaLine(label: batch.text("source") ?? labels("Points batch", "积分批次"),
                                      value: labels.number(rem, places: rem.rounded() == rem ? 0 : 2),
                                      detail: labels.day(batch["expires_at"]))
                 }
-            } else if reading.text("points_expiry_source") == "stale_mismatch",
-                      batches.isEmpty,
-                      reading.object("next_expiring_tranche").isEmpty,
-                      reading.text("points_next_expiry") == nil {
-                rows.append(QuotaLine(label: labels("Points expiry", "积分到期"),
-                                      value: labels("Open site to sync", "打开官网同步")))
             }
         case .cloudflare:
             rows.append(amount(totalName, reading.number("total_usd"), "USD"))
@@ -257,9 +273,11 @@ struct ReadingPresentation {
                 return line
             }
         }
-        let topTranche = reading.object("next_expiring_tranche")
-        let effectiveTranche = topTranche.isEmpty ? reading.object("credits").object("next_expiring_tranche") : topTranche
-        rows.append(tranche(effectiveTranche, currency: nil, dayOnly: provider == .codex))
+        if provider != .runninghub || !Self.runningHubNeedsExpirySync(reading, now: now) {
+            let topTranche = reading.object("next_expiring_tranche")
+            let effectiveTranche = topTranche.isEmpty ? reading.object("credits").object("next_expiring_tranche") : topTranche
+            rows.append(tranche(effectiveTranche, currency: nil, dayOnly: provider == .codex))
+        }
         return rows.compactMap { $0 }
     }
 
@@ -323,7 +341,8 @@ struct ReadingPresentation {
 
     private func tranche(_ reading: Record, currency: String?, dayOnly: Bool = false) -> QuotaLine? {
         guard let value = reading.number("remaining") else { return nil }
-        let formattedDate = dayOnly ? labels.day(reading["expires_at"]) : labels.date(reading["expires_at"])
+        let validExpiry = reading.value("expires_at").flatMap { $0.date != nil ? $0 : nil }
+        let formattedDate = dayOnly ? labels.day(validExpiry) : labels.date(validExpiry)
         return QuotaLine(label: labels("Expiring next", "即将到期"),
                          value: currency == nil ? labels.number(value, places: 2) : labels.amount(value, currency),
                          detail: formattedDate)

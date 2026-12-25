@@ -482,6 +482,78 @@ func runningHubCachedFifoRendersNormalExpiryRowAndUrgentAlert(language: String) 
     }
 }
 
+@Test(arguments: ["zh", "en"])
+func runningHubInvalidExpiryDatesAgreeOnSyncHintAndNeverCarryUrgencyIntoAlerts(language: String) throws {
+    try withFixture { quota, preferences, routing in
+        var preferences = preferences
+        preferences.language = language
+        let labels = preferences.labels
+
+        func evaluate(_ reading: Record) throws -> (DashboardContent, DashboardContent.Row) {
+            var providers = quota.providers
+            providers["runninghub"] = reading
+            let content = DashboardContent(
+                quota: Quota(providers: providers, apiCredits: quota.apiCredits, generatedAt: nil),
+                preferences: preferences, routing: routing
+            )
+            let balances = try #require(content.columns[0].first { $0.layout == .balances })
+            let rhSection = try #require(balances.sections.first { $0.source == .provider(.runninghub) })
+            #expect(rhSection.rows.count == 2)
+            return (content, rhSection.rows[1])
+        }
+
+        // 1. stale_mismatch + invalid points_next_expiry ("bad-date") -> sync hint, no alert.
+        let badDateReading: Record = [
+            "available": .bool(true), "currency": .string("USD"),
+            "remain_points": .number(5000), "remain_money": .number(10),
+            "points_expiry_source": .string("stale_mismatch"),
+            "points_next_expiry": .string("bad-date"),
+        ]
+        let (badDateContent, badDateRow) = try evaluate(badDateReading)
+        #expect(badDateRow.title == labels("Points expiry", "积分到期"))
+        #expect(badDateRow.value == labels("Open site to sync", "打开官网同步"))
+        #expect(badDateRow.detail == nil)
+        #expect(badDateRow.urgency == nil)
+        #expect(!badDateContent.alerts.contains { $0.title.hasPrefix("RH ·") })
+
+        // 2. stale_mismatch + malformed tranche (remaining > 0, invalid date, urgency: "red") -> sync hint, no alert.
+        let malformedStaleReading: Record = [
+            "available": .bool(true), "currency": .string("USD"),
+            "remain_points": .number(5000), "remain_money": .number(10),
+            "points_expiry_source": .string("stale_mismatch"),
+            "next_expiring_tranche": .object([
+                "remaining": .number(500),
+                "expires_at": .string("bad-date"),
+                "urgency": .string("red"),
+            ]),
+        ]
+        let (malformedContent, malformedRow) = try evaluate(malformedStaleReading)
+        #expect(malformedRow.title == labels("Points expiry", "积分到期"))
+        #expect(malformedRow.value == labels("Open site to sync", "打开官网同步"))
+        #expect(malformedRow.detail == nil)
+        #expect(malformedRow.urgency == nil)
+        #expect(!malformedContent.alerts.contains { $0.title.hasPrefix("RH ·") })
+
+        // 3. Non-stale_mismatch tranche with positive remaining, invalid date, and urgency: "red" -> no urgency/alert.
+        let invalidNormalReading: Record = [
+            "available": .bool(true), "currency": .string("USD"),
+            "remain_points": .number(5000), "remain_money": .number(10),
+            "next_expiring_tranche": .object([
+                "remaining": .number(500),
+                "expires_at": .string("bad-date"),
+                "urgency": .string("red"),
+            ]),
+        ]
+        let (invalidNormalContent, invalidNormalRow) = try evaluate(invalidNormalReading)
+        #expect(invalidNormalRow.title == labels("Expiring next", "即将到期"))
+        #expect(invalidNormalRow.value == labels("500 pts", "500 积分"))
+        #expect(invalidNormalRow.detail == nil)
+        #expect(invalidNormalRow.urgency == nil)
+        #expect(invalidNormalRow.color == 0xa5b4fc)
+        #expect(!invalidNormalContent.alerts.contains { $0.title.hasPrefix("RH ·") })
+    }
+}
+
 @MainActor
 @Test func fullDashboardFitsWithoutScrollingAndCentersEveryLine() throws {
     _ = NSApplication.shared
