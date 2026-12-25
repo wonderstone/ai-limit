@@ -227,6 +227,12 @@ struct ReadingPresentation {
                                      value: labels.number(rem, places: rem.rounded() == rem ? 0 : 2),
                                      detail: labels.day(batch["expires_at"]))
                 }
+            } else if reading.text("points_expiry_source") == "stale_mismatch",
+                      batches.isEmpty,
+                      reading.object("next_expiring_tranche").isEmpty,
+                      reading.text("points_next_expiry") == nil {
+                rows.append(QuotaLine(label: labels("Points expiry", "积分到期"),
+                                      value: labels("Open site to sync", "打开官网同步")))
             }
         case .cloudflare:
             rows.append(amount(totalName, reading.number("total_usd"), "USD"))

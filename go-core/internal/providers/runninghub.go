@@ -18,6 +18,7 @@ import (
 const (
 	RunningHubDefaultURL  = "https://www.runninghub.ai"
 	runningHubPointsCache = "runninghub_points_cache.json"
+	runningHubCacheMaxAge = 35 * 24 * time.Hour
 )
 
 func runningHubBase(s Session) (string, error) {
@@ -110,7 +111,11 @@ func (c *Client) RunningHubStatus(ctx context.Context, s Session, withExpiry boo
 		}
 		if err == nil && expiry != nil {
 			if expiry["points_expiry_source"] == "cached" && !RunningHubBatchesMatch(expiry["point_batches"], result["remain_points"]) {
-				result["points_expiry_source"] = "stale_mismatch"
+				if fifo := runningHubFIFOSummary(runningHubDataSlice(expiry["point_batches"]), str(expiry["points_expiry_observed_at"]), result["remain_points"], c.now()); fifo != nil {
+					maps.Copy(result, fifo)
+				} else {
+					result["points_expiry_source"] = "stale_mismatch"
+				}
 			} else {
 				maps.Copy(result, expiry)
 			}
@@ -120,7 +125,7 @@ func (c *Client) RunningHubStatus(ctx context.Context, s Session, withExpiry boo
 }
 
 const (
-	runningHubExpiryBudget   = 2 * time.Second
+	runningHubExpiryBudget   = 4 * time.Second
 	runningHubExpiryHeadroom = 500 * time.Millisecond
 )
 
@@ -263,6 +268,102 @@ func runningHubSummary(batches []Data, observed, source string, now time.Time) D
 	}
 }
 
+func runningHubDataSlice(v any) []Data {
+	switch items := v.(type) {
+	case []Data:
+		return items
+	case []any:
+		out := make([]Data, 0, len(items))
+		for _, item := range items {
+			d := obj(item)
+			if d == nil {
+				return nil
+			}
+			out = append(out, d)
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// runningHubFIFOSummary derives spend-only earliest-expiry-first (FIFO) batch
+// balances when the site token has expired and live points dropped below the
+// cached total. Every validation check fails closed (nil) so top-ups, stale
+// caches, malformed data, or undated-only balances still report stale_mismatch.
+func runningHubFIFOSummary(batches []Data, observed string, live any, now time.Time) Data {
+	if observed == "" {
+		return nil
+	}
+	obs, err := time.Parse(time.RFC3339Nano, observed)
+	if err != nil || obs.IsZero() || obs.After(now.Add(5*time.Second)) || now.Sub(obs) > runningHubCacheMaxAge {
+		return nil
+	}
+	livePoints, ok := number(live)
+	if _, text := live.(string); !ok || text || livePoints <= 0 {
+		return nil
+	}
+	active := make([]Data, 0, len(batches))
+	activeSum := 0.0
+	for _, b := range batches {
+		if b == nil {
+			return nil
+		}
+		remVal := b["remaining"]
+		rem, ok := number(remVal)
+		if _, text := remVal.(string); !ok || text || rem < 0 {
+			return nil
+		}
+		var expiry string
+		if rawExpiry, exists := b["expires_at"]; exists && rawExpiry != nil {
+			s, isStr := rawExpiry.(string)
+			if !isStr {
+				return nil
+			}
+			expiry = s
+		}
+		if expiry != "" {
+			t, err := time.Parse(time.RFC3339, expiry)
+			if err != nil {
+				return nil
+			}
+			if !t.After(now) {
+				continue
+			}
+		}
+		active = append(active, b)
+		activeSum += rem
+	}
+	if math.IsInf(activeSum, 0) || activeSum <= 0 || livePoints >= activeSum {
+		return nil
+	}
+	sort.SliceStable(active, func(i, j int) bool {
+		return cmp.Or(str(active[i]["expires_at"]), "9999") < cmp.Or(str(active[j]["expires_at"]), "9999")
+	})
+	spent := activeSum - livePoints
+	deducted := make([]Data, 0, len(active))
+	for _, b := range active {
+		rem := num(b["remaining"])
+		if spent > 0 {
+			take := min(rem, spent)
+			rem = decimalRound(rem-take, 3)
+			spent -= take
+		} else {
+			rem = decimalRound(rem, 3)
+		}
+		if rem > 0 {
+			cloned := maps.Clone(b)
+			cloned["remaining"] = rem
+			deducted = append(deducted, cloned)
+		}
+	}
+	summary := runningHubSummary(deducted, observed, "cached_fifo", now)
+	if summary["points_next_expiry"] == nil || num(summary["points_expiring_next"]) <= 0 {
+		return nil
+	}
+	return summary
+}
+
 type runningHubCache struct {
 	Observed string `json:"observed_at"`
 	Batches  []Data `json:"batches"`
@@ -303,6 +404,27 @@ func loadRunningHubCache(dir string) (runningHubCache, error) {
 	return cache, nil
 }
 
+func runningHubSiteTokens(s Session) []string {
+	tokens := make([]string, 0, 1+len(s.SiteTokens))
+	seen := make(map[string]struct{}, 1+len(s.SiteTokens))
+	add := func(raw string) {
+		token := strings.TrimSpace(raw)
+		if token == "" {
+			return
+		}
+		if _, ok := seen[token]; ok {
+			return
+		}
+		seen[token] = struct{}{}
+		tokens = append(tokens, token)
+	}
+	add(s.SiteToken)
+	for _, raw := range s.SiteTokens {
+		add(raw)
+	}
+	return tokens
+}
+
 // RunningHubPointsExpiry opts into the Python-compatible atomic 0600 cache
 // only when CacheDir is supplied and CacheReadOnly is false. Scope that
 // directory to one account.
@@ -313,7 +435,10 @@ func (c *Client) RunningHubPointsExpiry(ctx context.Context, s Session) (Data, e
 	if err != nil {
 		return nil, err
 	}
-	if token := strings.TrimSpace(s.SiteToken); token != "" {
+	for _, token := range runningHubSiteTokens(s) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		records, err := c.runningHubRecords(ctx, base, token)
 		if err == nil {
 			now := c.now().UTC()

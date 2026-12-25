@@ -563,7 +563,14 @@ private struct DashboardReadings {
         let trancheDate = labels.date(tranche["expires_at"])
         let fallback = labels.date(reading["points_next_expiry"])
         let date = remaining > 0 ? trancheDate ?? fallback : fallback ?? trancheDate
-        guard remaining > 0 || date != nil else { return nil }
+        guard remaining > 0 || date != nil else {
+            if reading.text("points_expiry_source") == "stale_mismatch" {
+                return Row(title: labels("Points expiry", "积分到期"),
+                           value: labels("Open site to sync", "打开官网同步"),
+                           color: 0xfbbf24, detail: nil, urgency: nil, isExpiry: true)
+            }
+            return nil
+        }
         let points = remaining > 0 ? remaining : reading.number("points_expiring_next") ?? 0
         let urgency = tranche.text("urgency")
         return Row(title: remaining > 0 ? labels("Expiring next", "即将到期") : labels("Points expire", "积分到期"),

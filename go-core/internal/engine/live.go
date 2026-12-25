@@ -79,10 +79,22 @@ func liveRegistry(c Config, client *http.Client, producer *MenuBridge) Registry 
 				// Only the menu bar producer persists a successful site read;
 				// ai-limitd still reads the cache when the site lookup times out.
 				s.CacheDir = dir
+				s.CacheReadOnly = producer == nil
 				host := strings.TrimPrefix(s.BaseURL, "https://")
-				if site := browser.sessions(host); len(site) > 0 && site[0].SiteToken != "" {
-					s.SiteToken = site[0].SiteToken
-					s.CacheReadOnly = producer == nil
+				seen := map[string]struct{}{}
+				for _, site := range browser.sessions(host) {
+					token := strings.TrimSpace(site.SiteToken)
+					if token == "" {
+						continue
+					}
+					if _, ok := seen[token]; ok {
+						continue
+					}
+					seen[token] = struct{}{}
+					s.SiteTokens = append(s.SiteTokens, token)
+				}
+				if len(s.SiteTokens) > 0 {
+					s.SiteToken = s.SiteTokens[0]
 				}
 			}
 			return Bind(name, fetch, s).Collect(ctx, o)

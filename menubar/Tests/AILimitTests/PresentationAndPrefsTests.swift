@@ -344,6 +344,45 @@ private func batches(_ count: Int, grantType: String? = nil, sourced: Bool = fal
     #expect(pairs(view("zh").provider(.runninghub, try record(#"{"point_batches":[\#(batches(9))]}"#))).last == "更多批次=另有 1 批")
 }
 
+@Test func runningHubStaleMismatchShowsSyncHintOnlyWithoutBatchesOrTranche() throws {
+    let mismatch = try record("""
+    {"remain_points":5000,"remain_money":12.3,"currency":"CNY",
+     "points_expiry_source":"stale_mismatch","next_expiring_tranche":null,"points_next_expiry":null}
+    """)
+    let en = Labels(language: "en")
+    #expect(pairs(view("en").provider(.runninghub, mismatch)) == [
+        "Points=5,000", "Balance=\(en.amount(12.3, "CNY"))", "Points expiry=Open site to sync",
+    ])
+    let zh = Labels(language: "zh")
+    #expect(pairs(view("zh").provider(.runninghub, mismatch)) == [
+        "积分=5,000", "余额=\(zh.amount(12.3, "CNY"))", "积分到期=打开官网同步",
+    ])
+
+    // Do not show sync hint when active batches, tranche, or next expiry exist, or for cached_fifo.
+    let withBatch = try record("""
+    {"remain_points":5000,"points_expiry_source":"stale_mismatch",
+     "point_batches":[{"remaining":5000,"expires_at":"\(futureISO)"}]}
+    """)
+    #expect(pairs(view("en").provider(.runninghub, withBatch)) == ["Points=5,000"])
+
+    let withTranche = try record("""
+    {"remain_points":5000,"points_expiry_source":"stale_mismatch",
+     "next_expiring_tranche":{"remaining":1000,"expires_at":"\(futureISO)"}}
+    """)
+    #expect(pairs(view("en").provider(.runninghub, withTranche)) == ["Points=5,000", "Expiring next=1,000.00"])
+
+    let withNextExpiry = try record("""
+    {"remain_points":5000,"points_expiry_source":"stale_mismatch","points_next_expiry":"\(futureISO)"}
+    """)
+    #expect(pairs(view("en").provider(.runninghub, withNextExpiry)) == ["Points=5,000"])
+
+    let cachedFifo = try record("""
+    {"remain_points":5000,"points_expiry_source":"cached_fifo",
+     "next_expiring_tranche":{"remaining":1000,"expires_at":"\(futureISO)"}}
+    """)
+    #expect(pairs(view("en").provider(.runninghub, cachedFifo)) == ["Points=5,000", "Expiring next=1,000.00"])
+}
+
 @Test func cloudflareShowsTotalAndPerAccountBalances() throws {
     let reading = try record("""
     {"total_usd":20,"accounts":[{"account_name":"Main","total_usd":15},{"balance_usd":5},{"account_name":"Empty"}]}

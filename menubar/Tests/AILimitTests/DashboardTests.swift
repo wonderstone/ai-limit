@@ -386,6 +386,103 @@ func runningHubExpiryIsVisibleInBalancesAndUrgentAlerts(language: String, scenar
 }
 
 @MainActor
+@Test(arguments: ["zh", "en"])
+func runningHubStaleMismatchRendersSyncHintWithoutAlertOrOverflow(language: String) throws {
+    _ = NSApplication.shared
+    try withFixture { quota, preferences, routing in
+        var preferences = preferences
+        preferences.language = language
+        let labels = preferences.labels
+        var providers = quota.providers
+        providers["claude"]?["cloud_session_credits"] = .object(["remaining": .number(92)])
+        providers["grok"]?["summary"] = .object([
+            "remaining_percent": .number(4), "window": .string("weekly"), "prepaid_balance_usd": .number(5),
+        ])
+        providers["venice"] = ["available": .bool(false), "needs_human": .bool(true)]
+        providers["runninghub"] = [
+            "available": .bool(true), "currency": .string("USD"),
+            "remain_points": .number(12672.34), "remain_money": .number(4.347),
+            "points_expiry_source": .string("stale_mismatch"),
+            "next_expiring_tranche": .null, "points_next_expiry": .null,
+        ]
+        let full = Quota(providers: providers, apiCredits: quota.apiCredits, generatedAt: nil)
+        let content = DashboardContent(quota: full, preferences: preferences, routing: routing)
+
+        let balances = try #require(content.columns[0].first { $0.layout == .balances })
+        let rhSection = try #require(balances.sections.first { $0.source == .provider(.runninghub) })
+        #expect(rhSection.rows.count == 2)
+        #expect(rhSection.rows[0].color == 0xf4f4f5)
+        let hint = rhSection.rows[1]
+        #expect(hint.title == labels("Points expiry", "积分到期"))
+        #expect(hint.value == labels("Open site to sync", "打开官网同步"))
+        #expect(hint.color == 0xfbbf24)
+        #expect(hint.detail == nil)
+        #expect(hint.urgency == nil)
+        #expect(!content.alerts.contains { $0.title.hasPrefix("RH ·") })
+
+        let surface = DashboardSurface()
+        let scroll = try #require(surface.view as? NSScrollView)
+        scroll.frame = NSRect(origin: .zero, size: DashboardSurface.defaultSize)
+        surface.update(content, labels: labels, version: "v0.4.15 (408)", routing: routing.summary(labels),
+                       status: "上次刷新 11:22:00", actions: [], emptyAction: nil, open: { _ in }) { _ in NSMenu() }
+        scroll.layoutSubtreeIfNeeded()
+        let document = try #require(scroll.documentView)
+        #expect(document.frame.height <= DashboardSurface.defaultSize.height)
+
+        let card = try #require(document.subviews.first { $0.identifier?.rawValue == labels("Pay-as-you-go", "按量余额") })
+        let main = try #require(card.subviews.first { $0.identifier?.rawValue == "RunningHub" })
+        let subrow = try #require(card.subviews.first { $0.identifier?.rawValue == "balanceDetail" })
+        #expect(subrow.frame.minY == main.frame.maxY)
+        #expect(subrow.frame.height == 16)
+        #expect(card.bounds.contains(subrow.frame))
+        #expect(!subrow.isHiddenOrHasHiddenAncestor)
+        let fields = subrow.subviews.compactMap { $0 as? NSTextField }
+        #expect(fields.map(\.stringValue) == [labels("Points expiry", "积分到期"), labels("Open site to sync", "打开官网同步")])
+        #expect(fields[0].textColor == dashboardColor(0xa1a1aa))
+        #expect(fields[1].textColor == dashboardColor(0xfbbf24))
+        #expect(fields.allSatisfy { $0.frame.width >= $0.fittingSize.width })
+    }
+}
+
+@MainActor
+@Test(arguments: ["zh", "en"])
+func runningHubCachedFifoRendersNormalExpiryRowAndUrgentAlert(language: String) throws {
+    _ = NSApplication.shared
+    try withFixture { quota, preferences, routing in
+        var preferences = preferences
+        preferences.language = language
+        let labels = preferences.labels
+        let date = try #require(labels.date(runningHubExpiry))
+        var reading = runningHubReading("yellow")
+        reading["points_expiry_source"] = .string("cached_fifo")
+        var providers = quota.providers
+        providers["runninghub"] = reading
+        let full = Quota(providers: providers, apiCredits: quota.apiCredits, generatedAt: nil)
+        let content = DashboardContent(quota: full, preferences: preferences, routing: routing)
+
+        let caption = "\(labels("Expiring next", "即将到期")) · \(date)"
+        let points = labels("11,477 pts", "11,477 积分")
+        #expect(content.alerts.contains { $0.title == "RH · \(caption)" && $0.value == points })
+
+        let surface = DashboardSurface()
+        let scroll = try #require(surface.view as? NSScrollView)
+        scroll.frame = NSRect(origin: .zero, size: DashboardSurface.defaultSize)
+        surface.update(content, labels: labels, version: "", routing: nil, status: "",
+                       actions: [], emptyAction: nil, open: { _ in }) { _ in NSMenu() }
+        scroll.layoutSubtreeIfNeeded()
+        let document = try #require(scroll.documentView)
+        #expect(document.frame.height <= DashboardSurface.defaultSize.height)
+
+        let card = try #require(document.subviews.first { $0.identifier?.rawValue == labels("Pay-as-you-go", "按量余额") })
+        let subrow = try #require(card.subviews.first { $0.identifier?.rawValue == "balanceDetail" })
+        let fields = subrow.subviews.compactMap { $0 as? NSTextField }
+        #expect(fields.map(\.stringValue) == [caption, points])
+        #expect(fields[0].textColor == dashboardColor(0xfbbf24))
+        #expect(fields[1].textColor == dashboardColor(0xfbbf24))
+    }
+}
+
+@MainActor
 @Test func fullDashboardFitsWithoutScrollingAndCentersEveryLine() throws {
     _ = NSApplication.shared
     try withFixture { quota, preferences, routing in

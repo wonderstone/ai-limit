@@ -51,6 +51,7 @@ type Session struct {
 	Cookie, Token, AccountID, Profile, OrgID, ProjectID, BaseURL          string
 	RefreshToken, ClientID, ClientSecret, CacheDir, LogDir, CLIPath, CSRF string
 	Source, SiteToken, Binding                                            string
+	SiteTokens                                                            []string
 	Snapshot                                                              Data
 	Expiry                                                                time.Time
 	Force                                                                 bool

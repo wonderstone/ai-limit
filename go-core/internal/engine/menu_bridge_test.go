@@ -1,8 +1,11 @@
 package engine
 
 import (
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -158,5 +161,88 @@ func TestBrowserCookiesWithJSONValuesRemainUsable(t *testing.T) {
 	}
 	if _, ok := parseBrowserCookies("sessionKey=a\r\n; lastActiveOrg=b"); ok {
 		t.Fatal("expected parseBrowserCookies to reject CRLF")
+	}
+}
+
+func TestLiveRegistryRunningHubMultiProfileFallback(t *testing.T) {
+	c := liveConfig(t)
+	liveFile(t, filepath.Join(c.ConfigDir, "runninghub_api_key"), "PRIVATE-rh")
+
+	producer := &MenuBridge{
+		path:  filepath.Join(c.Home, ".ai-limit-menubar-cache.json"),
+		pages: store.Pages{Dir: c.ConfigDir},
+		input: MenuInput{Profiles: []MenuProfile{
+			{
+				Profile: "Chrome/Default",
+				Headers: map[string]string{"www.runninghub.ai": `g_state={"i_l":0}; Rh-Accesstoken=expired-chrome`},
+			},
+			{
+				Profile: "Chrome Canary/Default",
+				Headers: map[string]string{"www.runninghub.ai": `Rh-Accesstoken=valid-canary`},
+			},
+		}},
+	}
+
+	var attempts []string
+	client := &http.Client{Transport: quotaTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Body != nil {
+			defer r.Body.Close()
+		}
+		if r.URL.Host != "www.runninghub.ai" {
+			t.Fatalf("unexpected host %s", r.URL.Host)
+		}
+		switch r.URL.Path {
+		case "/uc/openapi/accountStatus":
+			return &http.Response{
+				StatusCode: 200,
+				Header:     http.Header{},
+				Request:    r,
+				Body:       io.NopCloser(strings.NewReader(`{"code":"0","data":{"remainMoney":"4.3470","currency":"CNY","remainPoint":22}}`)),
+			}, nil
+		case "/uc/bill/v2/pointRecords":
+			auth := r.Header.Get("Authorization")
+			attempts = append(attempts, auth)
+			if auth == "Bearer expired-chrome" {
+				return &http.Response{
+					StatusCode: 403,
+					Header:     http.Header{},
+					Request:    r,
+					Body:       io.NopCloser(strings.NewReader(`{"code":401,"msg":"expired"}`)),
+				}, nil
+			}
+			if auth == "Bearer valid-canary" {
+				return &http.Response{
+					StatusCode: 200,
+					Header:     http.Header{},
+					Request:    r,
+					Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{"pages":1,"records":[
+						{"remainedUnit":"12000","amountUnit":12000,"sourceTypeDesc":"bonus","gainTime":"2026-12-01 10:00:00","expiredTime":"2099-01-15 22:00:00"},
+						{"remainedUnit":"10000","amountUnit":10000,"sourceTypeDesc":"monthly","gainTime":"2026-12-01 10:00:00","expiredTime":"2099-02-15 22:00:00"}
+					]}}`)),
+				}, nil
+			}
+			t.Fatalf("unexpected Authorization header %q", auth)
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+		return nil, nil
+	})}
+
+	reg := liveRegistry(c, client, producer)
+	got, err := reg.Providers["runninghub"].Collect(t.Context(), Options{})
+	if err != nil {
+		t.Fatalf("runninghub collect failed: %v", err)
+	}
+	if got["available"] != true || got["points_expiry_source"] != "browser live" ||
+		got["points_next_expiry"] != "2099-01-15T14:00:00Z" || got["points_expiring_next"] != 12.0 ||
+		len(list(got["point_batches"])) != 2 {
+		t.Fatalf("expected browser live batches from Canary fallback, got %#v", got)
+	}
+	if !slices.Equal(attempts, []string{"Bearer expired-chrome", "Bearer valid-canary"}) {
+		t.Fatalf("expected Chrome/Default then Chrome Canary/Default attempts, got %v", attempts)
+	}
+	info, err := os.Stat(filepath.Join(c.ConfigDir, "runninghub_points_cache.json"))
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("expected producer to persist 0600 points cache, got info=%v err=%v", info, err)
 	}
 }
