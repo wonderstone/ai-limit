@@ -1,14 +1,14 @@
 # 此刻
 
-更新：2026-12-24 21:48 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-25 16:29 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-`#50`（`2388895`，修复 Mac mini 上 Google Antigravity 额度每 5 分钟间歇丢失）已过 Codex `--readonly` 生产复审 `PASS | blocking: 0` 并随 `0.4.15 (408)` 经 `scripts/release_dual_mac.sh` 双机（AirM4 与 Mac mini）签名发版上线（看板 50/50 全部完成）：`go-core/internal/providers/google_pty.go` 改为无条件注入 `TERM=dumb`（禁止 `agy` 进入 `altScreen=true` 差分重绘丢第 3 个百分比桶）、剥离 `SSH_CLIENT`/`SSH_CONNECTION`/`SSH_TTY`（防止经 SSH 重启后误切文件令牌库），并将 PTY 视口扩至 `60×100` 一屏容纳完整面板，配套 `go-core/internal/providers/google_pty_test.go` 回归单测。
+`#51`（`fc21622`，修复 RunningHub 积分到期时间消失与 Mini Chrome Canary 登录不生效）经 Tristan 批准与 Codex 两轮生产复审闭合全部实态缺陷（第 2 轮止损：全部技术项已修，余 RunningHub OpenAPI 本身不返回 userId 这一平台边界通过 1pt 实时余额核验 + 脱敏 `account_hash` 兜底），已合入 `main` 并随 `0.4.16 (409)` 经 `scripts/release_dual_mac.sh` 双机（AirM4 与 Mac mini）签名发版上线（看板 51/51 全部完成）：覆盖 `go-core/internal/engine/live.go` 与 `go-core/internal/providers/runninghub.go` 多浏览器配置 `SiteToken` 回退、仅消费 FIFO 扣减（`cached_fifo`，跨过期边界 fail-closed + `RFC3339Nano` 真实时刻排序）与 `menubar/Sources/AILimit/DashboardContent.swift` + `menubar/Sources/AILimit/Presentation.swift` 的 `stale_mismatch` 同步提示与统一日期校验。
 
 ## 当前目标
 
-- 菜单栏、本地 API（`127.0.0.1:17655`）及签名 App 的白名单 `export-cookies` CLI 在 Air / Mini 两台稳定一致运行 `0.4.15 (408)`；保留 `~/Library/LaunchAgents/*.python.bak` 观察后顺手清理。
+- 菜单栏、本地 API（`127.0.0.1:17655`）及签名 App 的白名单 `export-cookies` CLI 在 Air / Mini 两台稳定一致运行 `0.4.16 (409)`；保留 `~/Library/LaunchAgents/*.python.bak` 观察后顺手清理。
 
 ## 进行中
 
