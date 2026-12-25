@@ -565,10 +565,11 @@ private struct DashboardReadings {
         }
         let tranche = reading.object("next_expiring_tranche")
         let remaining = tranche.number("remaining") ?? 0
+        let trancheHasValidDate = tranche["expires_at"]?.date != nil
         let date = ReadingPresentation.runningHubValidExpiry(reading).flatMap(labels.date)
         guard remaining > 0 || date != nil else { return nil }
         let points = remaining > 0 ? remaining : reading.number("points_expiring_next") ?? 0
-        let urgency = date != nil ? tranche.text("urgency") : nil
+        let urgency = trancheHasValidDate ? tranche.text("urgency") : nil
         return Row(title: remaining > 0 ? labels("Expiring next", "即将到期") : labels("Points expire", "积分到期"),
                    value: points > 0 ? pointsWithUnit(points) : "", color: expiryColor(urgency, normal: 0xa5b4fc),
                    detail: date, urgency: urgency, isExpiry: true)

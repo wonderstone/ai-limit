@@ -256,7 +256,7 @@ func canonicalRFC3339(raw string) (time.Time, string, bool) {
 		return time.Time{}, "", false
 	}
 	utc := t.UTC()
-	return utc, utc.Format(time.RFC3339), true
+	return utc, utc.Format(time.RFC3339Nano), true
 }
 
 func runningHubAccountHash(apiKey string) string {
@@ -292,7 +292,18 @@ func runningHubActiveBatchesMatch(batches []Data, livePoints any) bool {
 	if points == 0 {
 		return len(batches) == 0
 	}
-	return RunningHubBatchesMatch(batches, livePoints)
+	if len(batches) == 0 {
+		return false
+	}
+	total := 0.0
+	for _, b := range batches {
+		v, ok := number(b["remaining"])
+		if _, isStr := b["remaining"].(string); !ok || isStr || v < 0 {
+			return false
+		}
+		total += v
+	}
+	return !math.IsInf(total, 0) && math.Abs(total-points) <= 1.0
 }
 
 func runningHubCachedSummary(cache runningHubCache, livePoints any, now time.Time) Data {
