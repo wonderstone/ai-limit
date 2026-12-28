@@ -1,0 +1,30 @@
+#!/bin/sh
+# ai-limit pre-turn hook: <=1.5s, <=600B, silent (0B) when healthy.
+set -eu
+
+health=$(curl -fsS --max-time 0.5 http://127.0.0.1:17655/health 2>/dev/null || true)
+if [ -z "$health" ]; then
+    printf '%s\n' '[ai-limit] 127.0.0.1:17655 /health 不可达，先检查 com.zhuchenxi.ai-limit-api。'
+    exit 0
+fi
+
+alerts=""
+live_ver=$(printf '%s\n' "$health" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+live_bld=$(printf '%s\n' "$health" | sed -n 's/.*"build"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+if [ -f go-core/internal/model/model.go ]; then
+    repo_ver=$(sed -n 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' go-core/internal/model/model.go | head -n 1)
+    repo_bld=$(sed -n 's/^[[:space:]]*Build[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' go-core/internal/model/model.go | head -n 1)
+    if [ -n "$repo_ver" ] && [ -n "$live_ver" ] && [ "$live_ver/$live_bld" != "$repo_ver/$repo_bld" ]; then
+        alerts="${alerts}[ai-limit] 运行态版本漂移：live=${live_ver}(${live_bld}) vs repo=${repo_ver}(${repo_bld})。
+"
+    fi
+fi
+
+if ! printf '%s\n' "$health" | grep -q '"healthy"[[:space:]]*:[[:space:]]*true'; then
+    alerts="${alerts}[ai-limit] widget_bridge 不健康，检查 /Applications/ai-limit.app 与 ~/.ai-limit-menubar-cache.json。
+"
+fi
+
+if [ -n "$alerts" ]; then
+    printf '%s' "$alerts"
+fi

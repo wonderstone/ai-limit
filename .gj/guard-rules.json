@@ -1,0 +1,65 @@
+{
+  "schema_version": "gj_project_guard/v1",
+  "rules": [
+    {
+      "id": "project.no_python_source_write",
+      "domain": "project",
+      "enforcement": "block",
+      "tools": [
+        "Edit",
+        "Write",
+        "MultiEdit",
+        "apply_patch",
+        "write_to_file",
+        "replace_file_content",
+        "multi_replace_file_content",
+        "edit_file",
+        "write_file",
+        "mcp_agy-fast_fast_apply_edits"
+      ],
+      "match": {
+        "path_regex": "(^|/)ai-limit/.*\\.(py|pyc|rb|pl)$|^(go-core|menubar|scripts|browser|docs|state|\\.gj)/.*\\.(py|pyc|rb|pl)$|^[^/]+\\.(py|pyc|rb|pl)$"
+      },
+      "preferred_route": "使用 go-core/ (Go 1.25)、menubar/ (Swift 6.2) 或 POSIX sh 实现，并通过 cd go-core && go run ./cmd/ai-limit-gate -repo .. 核验。",
+      "message": "ai-limit 仓库严格保持纯 Go 1.25 + Swift 6.2（0 跟踪 Python/Ruby/Perl）；禁止新建或修改 .py/.pyc/.rb/.pl 文件。"
+    },
+    {
+      "id": "project.no_adhoc_codesign",
+      "domain": "project",
+      "enforcement": "block",
+      "tools": ["run_command", "Bash", "shell", "exec_command"],
+      "match": {
+        "segment_any": [
+          {
+            "head_basenames": ["codesign"],
+            "segment_regex_dotall": "(^|[[:space:]])(-s|--sign)[[:space:]]+(-|\"\"|'')"
+          }
+        ]
+      },
+      "preferred_route": "固定使用 Apple Team 签名 OU=N86HJH9M97：分支验收用 ./menubar/build_app.sh，双机发版用 ./scripts/release_dual_mac.sh。",
+      "message": "禁止 ad-hoc 签名（codesign -s -），会立即破坏 /Applications/ai-limit.app 的 macOS 完全磁盘访问权限与 Chrome Safe Storage 钥匙串信任。"
+    },
+    {
+      "id": "project.release_via_script",
+      "domain": "project",
+      "enforcement": "block_unless_reason",
+      "tools": ["run_command", "Bash", "shell", "exec_command"],
+      "match": {
+        "segment_any": [
+          {
+            "head_basenames": ["cp", "mv", "ditto", "rsync", "rm"],
+            "segment_regex_dotall": "/Applications/ai-limit\\.app"
+          },
+          {
+            "head_basenames": ["launchctl"],
+            "subcommands": ["unload", "bootout", "remove"],
+            "segment_regex_dotall": "com\\.zhuchenxi\\.ai-limit"
+          }
+        ]
+      },
+      "allowed_reasons": ["emergency_rollback", "user_explicit"],
+      "preferred_route": "双机发版统一在 AirM4 运行 ./scripts/release_dual_mac.sh；重启 API 用 launchctl kickstart -k gui/$(id -u)/com.zhuchenxi.ai-limit-api。",
+      "message": "禁止手工覆盖/删除 /Applications/ai-limit.app 或直接 unload/bootout com.zhuchenxi.ai-limit*，避免签名/版本漂移或后台服务中断。"
+    }
+  ]
+}

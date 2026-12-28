@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-28 13:03 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-28 16:08 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-AirM4 与 Mac mini 双机稳定运行 `0.4.16 (409)`（看板 51/51 全绿，`7795e77`）；已按 Global Jade `#581` 规范完成本仓指令文件瘦身（`AGENTS.md` 升级 Go-native `gj-livestate` 入口 + 薄覆写脚本化，`CLAUDE.md`/`GEMINI.md` 统一 `@AGENTS.md` 单源导入）。
+AirM4 与 Mac mini 双机稳定运行 `0.4.16 (409)`（看板 51/51 全绿，`7795e77`）；已完成 Global Jade `#581` 指令瘦身（`eac428d`）及 `#586` 三段项目硬门禁落盘（`.gj/guard-rules.json` + `.gj/hooks/pre-turn` + `.gj/hooks/post-turn`）。
 
 ## 当前目标
 

@@ -1,0 +1,64 @@
+#!/bin/sh
+# ai-limit post-turn hook: <=3s, pure POSIX sh, silent (exit 0) when clean or passing.
+set -eu
+
+status=$(git status --porcelain 2>/dev/null || true)
+if [ -z "$status" ]; then
+    exit 0
+fi
+
+errors=""
+check_version=0
+
+# Parse porcelain lines safely (handles spaces and "old -> new" renames).
+paths=$(printf '%s\n' "$status" | sed 's/^...//; s/.* -> //; s/^"//; s/"$//')
+while IFS= read -r f; do
+    [ -n "$f" ] && [ -e "$f" ] || continue
+    case "$f" in
+        *.py|*.pyc|*.rb|*.pl)
+            errors="${errors}禁止提交非核心脚本语言文件：${f}（ai-limit 0 Python 红线）。
+"
+            ;;
+        go-core/*.js|menubar/*.js)
+            errors="${errors}禁止在 go-core/ 或 menubar/ 提交 JS 文件：${f}。
+"
+            ;;
+    esac
+    case "$f" in
+        go-core/cmd/ai-limit-gate/*|go-core/*_test.go)
+            ;;
+        go-core/*.go)
+            if grep -qE 'ops-console|ops_console' "$f" 2>/dev/null; then
+                errors="${errors}只读边界违规：${f} 含 ops-console 引用（go-core 禁读 ops-console/state.json）。
+"
+            fi
+            ;;
+    esac
+    case "$f" in
+        go-core/internal/model/model.go|go-core/internal/providers/client.go)
+            check_version=1
+            ;;
+        scripts/release_dual_mac.sh|menubar/build_app.sh|install-api-agent.sh|install.sh)
+            if ! bash -n "$f" >/dev/null 2>&1; then
+                errors="${errors}Shell 语法错误：bash -n ${f} 失败。
+"
+            fi
+            ;;
+    esac
+done <<EOF
+$paths
+EOF
+
+if [ "$check_version" -eq 1 ] && [ -f go-core/internal/model/model.go ] && [ -f go-core/internal/providers/client.go ]; then
+    ver=$(sed -n 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' go-core/internal/model/model.go | head -n 1)
+    ua=$(sed -n 's/^[[:space:]]*UserAgent[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' go-core/internal/providers/client.go | head -n 1)
+    if [ -n "$ver" ] && [ "$ua" != "ai-limit/$ver" ]; then
+        errors="${errors}版本不一致：model.go Version=${ver} 但 client.go UserAgent=${ua}。
+"
+    fi
+fi
+
+if [ -n "$errors" ]; then
+    printf '%s' "$errors" >&2
+    exit 1
+fi
