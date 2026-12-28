@@ -2,7 +2,7 @@
 # ai-limit post-turn hook: <=3s, pure POSIX sh, silent (exit 0) when clean or passing.
 set -eu
 
-status=$(git status --porcelain 2>/dev/null || true)
+status=$(git status --porcelain -uall 2>/dev/null || true)
 if [ -z "$status" ]; then
     exit 0
 fi
