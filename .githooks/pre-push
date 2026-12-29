@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# #603: run gj-livestate stage-gate check --target push against each outgoing
+# commit that contains state/role_card.md (never the dirty working tree).
+role_gate_mode=""
+role_bin=""
+role_gate_probe() {
+  [[ -n "${role_gate_mode}" ]] && return 0
+  role_bin="${GJ_LIVESTATE_BIN:-$(command -v gj-livestate || true)}"
+  role_bin="${role_bin:-${HOME}/.local/bin/gj-livestate}"
+  role_gate_mode=skip
+  if [[ -f "${role_bin}" && -x "${role_bin}" ]]; then
+    local help
+    help="$("${role_bin}" stage-gate check --help </dev/null 2>&1 || true)"
+    if [[ "${help}" == *"stage-gate check"*"--target"* ]]; then
+      role_gate_mode=stage-gate
+      return 0
+    fi
+    help="$("${role_bin}" role-audit --help </dev/null 2>&1 || true)"
+    if [[ "${help}" == *"role-audit"*"--root"* ]]; then
+      role_gate_mode=role-audit
+    fi
+  fi
+}
+
+role_gate_commit() (
+  local commit=$1 tree idx out
+  role_gate_probe
+  if [[ "${role_gate_mode}" == skip ]]; then
+    echo "pre-push: ${role_bin} lacks 'stage-gate check'/'role-audit'; skipping role-card gate." >&2
+    exit 0
+  fi
+  tree=$(mktemp -d "${TMPDIR:-/tmp}/ailimit-pre-push-role.XXXXXX") || exit 1
+  idx=$(mktemp "${TMPDIR:-/tmp}/ailimit-pre-push-idx.XXXXXX") || { rm -rf -- "$tree"; exit 1; }
+  rm -f -- "$idx"
+  trap 'rm -rf -- "$tree" "$idx"' EXIT
+  if ! GIT_INDEX_FILE="$idx" git read-tree "$commit" || ! GIT_INDEX_FILE="$idx" git checkout-index -a -f --prefix="$tree/"; then
+    echo "pre-push: could not materialize ${commit} for the role-card gate." >&2
+    exit 1
+  fi
+  if [[ ! -f "${tree}/state/role_card.md" ]]; then
+    echo "pre-push: state/role_card.md missing from materialized snapshot of ${commit}." >&2
+    exit 1
+  fi
+  if [[ "${role_gate_mode}" == stage-gate ]]; then
+    out="$("${role_bin}" stage-gate check --root "$tree" --target push </dev/null 2>&1)" && exit 0
+  else
+    out="$("${role_bin}" role-audit --root "$tree" </dev/null 2>&1)" && exit 0
+  fi
+  printf '%s\n' "${out}" >&2
+  echo "pre-push: role-card gate failed for ${commit}; apply each 'fix:' above, commit, then push again." >&2
+  exit 1
+)
+
+zero_sha="0000000000000000000000000000000000000000"
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [[ -n "${local_sha:-}" && "${local_sha}" != "${zero_sha}" ]] || continue
+  if [[ "${remote_sha}" == "${zero_sha}" ]]; then
+    commits="$(git rev-list "${local_sha}" --not --remotes)"
+  else
+    commits="$(git rev-list "${remote_sha}..${local_sha}")"
+  fi
+  for commit in ${commits}; do
+    if git cat-file -e "${commit}:state/role_card.md" 2>/dev/null; then
+      role_gate_commit "${commit}"
+    fi
+  done
+done

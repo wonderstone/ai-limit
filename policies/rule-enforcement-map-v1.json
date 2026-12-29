@@ -1,0 +1,103 @@
+{
+  "schema_version": "gj.rule_enforcement_map/v1",
+  "updated_at": "2026-12-29T13:02:00+13:00",
+  "controller_id": "air-antigravity-ai-limit",
+  "source": "AGENTS.md + .gj/guard-rules.json + go-core/cmd/ai-limit-gate; audited by `gj-livestate role-audit`",
+  "rules": [
+    {
+      "id": "ai-limit-zero-python-guard",
+      "title": "仓内严禁新建或修改 .py/.pyc/.rb/.pl 文件（0 Python 红线）",
+      "kind": "machine",
+      "enforced_by": "hook",
+      "ref": ".gj/guard-rules.json",
+      "actionable_message": true,
+      "historical_regression_test": "go-core/cmd/ai-limit-gate/main_test.go::TestTrackedFiles"
+    },
+    {
+      "id": "ai-limit-no-adhoc-codesign",
+      "title": "禁止 ad-hoc 签名（保护 FDA 与 Chrome Safe Storage 钥匙串信任）",
+      "kind": "machine",
+      "enforced_by": "hook",
+      "ref": ".gj/guard-rules.json",
+      "actionable_message": true
+    },
+    {
+      "id": "ai-limit-release-via-script",
+      "title": "发版与服务重启走固定脚本（禁手工覆写 /Applications/ai-limit.app 或 bootout）",
+      "kind": "machine",
+      "enforced_by": "hook",
+      "ref": ".gj/guard-rules.json",
+      "actionable_message": true,
+      "historical_regression_test": "go-core/cmd/ai-limit-gate/release_script_test.go::TestDeployDefaultsMatchProduction"
+    },
+    {
+      "id": "ai-limit-readonly-boundary",
+      "title": "go-core/ 严禁读取或引用 ops-console/state.json",
+      "kind": "machine",
+      "enforced_by": "lint",
+      "ref": "go-core/cmd/ai-limit-gate/main.go",
+      "actionable_message": true,
+      "historical_regression_test": "go-core/cmd/ai-limit-gate/main_test.go::TestReadonlyBoundary"
+    },
+    {
+      "id": "ai-limit-version-parity",
+      "title": "model.go Version 与 providers/client.go UserAgent 版本一致",
+      "kind": "machine",
+      "enforced_by": "lint",
+      "ref": "go-core/cmd/ai-limit-gate/main.go",
+      "actionable_message": true,
+      "historical_regression_test": "go-core/cmd/ai-limit-gate/main_test.go::TestVersionParity"
+    },
+    {
+      "id": "ai-limit-shell-script-safety",
+      "title": "发版与安装 Shell 脚本通过 bash -n 且 lipo 参数顺序合规",
+      "kind": "machine",
+      "enforced_by": "lint",
+      "ref": "go-core/cmd/ai-limit-gate/main.go",
+      "actionable_message": true,
+      "historical_regression_test": "go-core/cmd/ai-limit-gate/main_test.go::TestShellSafety"
+    },
+    {
+      "id": "ai-limit-pre-turn-runtime-health",
+      "title": "任务前自动检测 /health 连通性、运行态版本漂移与 widget_bridge 健康状态",
+      "kind": "machine",
+      "enforced_by": "hook",
+      "ref": ".gj/hooks/pre-turn",
+      "actionable_message": true
+    },
+    {
+      "id": "ai-limit-post-turn-static-gate",
+      "title": "任务后对未提交改动执行 0 Python、只读边界、版本一致与 bash -n 快检",
+      "kind": "machine",
+      "enforced_by": "hook",
+      "ref": ".gj/hooks/post-turn",
+      "actionable_message": true
+    },
+    {
+      "id": "ai-limit-pre-push-stage-gate",
+      "title": "推送前按待推提交快照运行 gj-livestate stage-gate check --target push",
+      "kind": "machine",
+      "enforced_by": "hook",
+      "ref": ".githooks/pre-push",
+      "actionable_message": true
+    },
+    {
+      "id": "ai-limit-needs-human-ownership",
+      "title": "数据源过期与登录态丢失排查到底，确需人工登录时直告 Tristan 而不踢回上报方",
+      "kind": "prose_only",
+      "prose_only_reason": "区分『协议/多 profile 解析缺陷』与『确需人工浏览器重新登录』依赖现场接口与浏览器会话排查判断，无法用纯静态规则机械区分。"
+    },
+    {
+      "id": "20261127-04",
+      "title": "异厂整块首审、有界复审与 2 轮止损",
+      "kind": "prose_only",
+      "prose_only_reason": "判断阻塞项是否属于新挖边界及是否应止损需要评审语义理解，由 Global Jade independent-review-gate 技能约束。"
+    },
+    {
+      "id": "20261128-01",
+      "title": "主责主见（单一推荐+理由+代价）与面向人类中英双语回复",
+      "kind": "prose_only",
+      "prose_only_reason": "立场清晰度、代价评估与中英双语语义等价属于表达质量判断，无法纯靠静态 lint 替代。"
+    }
+  ]
+}
