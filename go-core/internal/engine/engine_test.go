@@ -165,7 +165,7 @@ func TestErrorClasses(t *testing.T) {
 		code, msg, class string
 		human            bool
 	}{
-		{"", "登录已失效", "auth_expired", true}, {"", "permission denied", "permission_denied", true}, {"", "读取凭据超时", "timeout", false}, {"google_flow_tokens_missing", "expired", "upstream_error", false}, {"gemini_session_missing", "", "not_logged_in", true}, {"", "HTTP 500", "upstream_error", false}, {"", "", "unknown_error", false},
+		{"", "登录已失效", "auth_expired", true}, {"", "permission denied", "permission_denied", true}, {"", "读取凭据超时", "timeout", false}, {"google_flow_tokens_missing", "expired", "upstream_error", false}, {"gemini_session_missing", "", "not_logged_in", true}, {"gemini_session_redirected", "", "auth_expired", true}, {"", "HTTP 500", "upstream_error", false}, {"", "", "unknown_error", false},
 	} {
 		p := row{"available": false, "error_code": tc.code, "error": tc.msg}
 		annotate("claude", p, false, time.Now())

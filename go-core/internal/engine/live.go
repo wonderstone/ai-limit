@@ -301,11 +301,35 @@ func liveRegistry(c Config, client *http.Client, producer *MenuBridge) Registry 
 		if len(s) == 0 {
 			return missing("gemini"), nil
 		}
+		var fallback row
+		var lastErr error
 		for _, session := range s {
+			if ctx.Err() != nil {
+				break
+			}
 			p, err := Bind("gemini", u.Gemini, session).Collect(ctx, o)
-			if producer == nil || err != nil || p["error_code"] != "gemini_session_expired" {
+			if producer == nil {
 				return p, err
 			}
+			if err == nil && p != nil && p["available"] == true {
+				return p, nil
+			}
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if p != nil && (fallback == nil || (fallback["error_code"] != nil && p["error_code"] == nil)) {
+				fallback = p
+			}
+		}
+		if fallback != nil {
+			return fallback, nil
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 		return missing("gemini"), nil
 	})

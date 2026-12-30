@@ -87,7 +87,7 @@ func classify(p row) string {
 	if strings.Contains(code, "timeout") || contains(s, "timed out|timeout|deadline|超时") {
 		return "timeout"
 	}
-	if model.AuthCode(code) || contains(code, "auth_expired|session_expired|session_invalid") || contains(s, "account_session_invalid|session_invalid|expired|401|403|unauthorized|forbidden|invalid_grant|token revoked|access_denied|失效|过期") {
+	if model.AuthCode(code) || contains(code, "auth_expired|session_expired|session_redirected|session_invalid") || contains(s, "account_session_invalid|session_invalid|expired|401|403|unauthorized|forbidden|invalid_grant|token revoked|access_denied|失效|过期") {
 		return "auth_expired"
 	}
 	switch code {

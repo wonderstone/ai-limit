@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -324,4 +325,103 @@ func TestLiveRegistryRunningHubSkipsMismatchedAccountProfile(t *testing.T) {
 	if !slices.Equal(attempts, []string{"Bearer acct-b-token", "Bearer acct-a-token"}) {
 		t.Fatalf("unexpected attempt order: %v", attempts)
 	}
+}
+
+func TestMenuBridgeGeminiFallsBackPastRedirectedAndFreeProfiles(t *testing.T) {
+	c := liveConfig(t)
+	resetUnix := time.Now().Add(48 * time.Hour).Unix()
+	geminiHTML := `{"cfb2h":"bl-fixture","FdrFJe":"123456","SNlM0e":"at-fixture"}`
+	freeRPC := ")]}'\n\n" + `[["wrb.fr","jSf9Qc","[1,[]]",null,null,null,"generic"]]` + "\n"
+	ultraRPC := fmt.Sprintf(")]}'\n\n[[\"wrb.fr\",\"jSf9Qc\",\"[3,[[null,0.28,2,[%d]]]]\",null,null,null,\"generic\"]]\n", resetUnix)
+
+	t.Run("falls back past 302 redirect and free tier to active Canary profile", func(t *testing.T) {
+		var attempts []string
+		producer := &MenuBridge{
+			path: filepath.Join(c.Home, ".ai-limit-menubar-cache.json"),
+			input: MenuInput{
+				Profiles: []MenuProfile{
+					{Profile: "Chrome/Default", Headers: map[string]string{"gemini.google.com": "SID=stale-default"}},
+					{Profile: "Chrome/Profile 1", Headers: map[string]string{"gemini.google.com": "SID=free-profile"}},
+					{Profile: "Chrome Canary/Default", Headers: map[string]string{"gemini.google.com": "SID=ultra-canary"}},
+				},
+			},
+		}
+		client := &http.Client{Transport: quotaTransport(func(r *http.Request) (*http.Response, error) {
+			cookie := r.Header.Get("Cookie")
+			switch r.URL.Path {
+			case "/usage":
+				attempts = append(attempts, cookie)
+				if cookie == "SID=stale-default" {
+					return &http.Response{
+						StatusCode: 302,
+						Header:     http.Header{"Location": {"https://accounts.google.com/ServiceLogin"}},
+						Request:    r,
+						Body:       io.NopCloser(strings.NewReader("")),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: 200,
+					Header:     http.Header{},
+					Request:    r,
+					Body:       io.NopCloser(strings.NewReader(geminiHTML)),
+				}, nil
+			case "/_/BardChatUi/data/batchexecute":
+				body := ultraRPC
+				if cookie == "SID=free-profile" {
+					body = freeRPC
+				}
+				return &http.Response{
+					StatusCode: 200,
+					Header:     http.Header{},
+					Request:    r,
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			default:
+				t.Fatalf("unexpected path %s", r.URL.Path)
+				return nil, nil
+			}
+		})}
+
+		reg := liveRegistry(c, client, producer)
+		got, err := reg.Providers["gemini"].Collect(t.Context(), Options{})
+		if err != nil {
+			t.Fatalf("gemini collect failed: %v", err)
+		}
+		rem, ok := model.Number(obj(got["summary"])["remaining_percent"])
+		if got["available"] != true || got["plan"] != "Ultra" || !ok || rem != 72 {
+			t.Fatalf("expected active Ultra reading from Chrome Canary fallback, got %#v", got)
+		}
+		if !slices.Equal(attempts, []string{"SID=stale-default", "SID=free-profile", "SID=ultra-canary"}) {
+			t.Fatalf("unexpected profile attempt order: %v", attempts)
+		}
+	})
+
+	t.Run("all redirected returns typed gemini_session_redirected error", func(t *testing.T) {
+		producer := &MenuBridge{
+			path: filepath.Join(c.Home, ".ai-limit-menubar-cache.json"),
+			input: MenuInput{
+				Profiles: []MenuProfile{
+					{Profile: "Chrome/Default", Headers: map[string]string{"gemini.google.com": "SID=stale-1"}},
+					{Profile: "Chrome Canary/Default", Headers: map[string]string{"gemini.google.com": "SID=stale-2"}},
+				},
+			},
+		}
+		client := &http.Client{Transport: quotaTransport(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: 302,
+				Header:     http.Header{"Location": {"https://accounts.google.com/ServiceLogin"}},
+				Request:    r,
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		})}
+
+		reg := liveRegistry(c, client, producer)
+		got, err := reg.Providers["gemini"].Collect(t.Context(), Options{})
+		if err != nil {
+			t.Fatalf("expected typed failure payload, got raw err: %v", err)
+		}
+		if got["available"] != false || got["error_code"] != "gemini_session_redirected" {
+			t.Fatalf("expected gemini_session_redirected failure, got %#v", got)
+		}
+	})
 }

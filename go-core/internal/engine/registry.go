@@ -149,7 +149,7 @@ func publicFailure(name string, err error, data row) row {
 		msg = "Sign-in required"
 	case "deepseek_missing_api_key", "venice_missing_api_key", "runninghub_missing_api_key":
 		return missing(name)
-	case "session_expired", "auth_unavailable", "gemini_session_expired", "grok_session_expired", "account_mismatch", "gemini_session_missing", "keychain_locked", "browser_key_unavailable", "chrome_cookie_permission_denied", "grok_profile_unavailable", "gemini_cookie_unavailable", "google_flow_tokens_missing", "google_flow_unexpected_redirect", "google_flow_rpc_redirect", "google_flow_timeout", "timeout", "cookie_read_failed":
+	case "session_expired", "auth_unavailable", "gemini_session_expired", "gemini_session_redirected", "grok_session_expired", "account_mismatch", "gemini_session_missing", "keychain_locked", "browser_key_unavailable", "chrome_cookie_permission_denied", "grok_profile_unavailable", "gemini_cookie_unavailable", "google_flow_tokens_missing", "google_flow_unexpected_redirect", "google_flow_rpc_redirect", "google_flow_timeout", "timeout", "cookie_read_failed":
 	default:
 		return nil
 	}
