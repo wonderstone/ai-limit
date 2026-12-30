@@ -82,3 +82,7 @@
 {"at": "2026-12-24T21:48:05+13:00", "card": "50", "stage": "done", "who": "controller"}
 {"at": "2026-12-25T16:01:50+13:00", "card": "51", "stage": "implement", "who": "controller"}
 {"at": "2026-12-25T16:28:33+13:00", "card": "51", "stage": "done", "who": "controller"}
+{"at":"2026-12-30T15:54:32+13:00","card":"52","stage":"implement","who":"controller"}
+{"at":"2026-12-30T02:58:03Z","card":"52","evidence":"fix gemini_session_redirected publicFailure/classify and multi-profile fallback in live.go + 0.4.17 bump","stage":"implement","who":"controller"}
+{"at":"2026-12-30T02:58:03Z","card":"52","evidence":"go test -race ./internal/engine/... \u0026\u0026 go test ./... \u0026\u0026 ai-limit-gate 5/5 PASS","stage":"test","who":"controller"}
+{"at":"2026-12-30T03:00:47Z","card":"52","evidence":"Claude Opus 5.5 independent readonly review PASS | blocking: 0 (handback card52_review_verdict.md)","stage":"review","who":"controller"}
