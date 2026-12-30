@@ -1,10 +1,10 @@
 # 此刻
 
-更新：2026-12-29 13:03 NZDT（Jade · air-antigravity-ai-limit）
+更新：2026-12-30 16:02 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-AirM4 与 Mac mini 双机稳定运行 `0.4.16 (409)`（看板 51/51 全绿，`7795e77`）；已完成 Global Jade `#581` 指令瘦身（`eac428d`）、`#586` 三段项目硬门禁（`f2156e4`）与 `#602/#603` 岗位卡自迁移（`state/role_card.md` + `policies/rule-enforcement-map-v1.json` + `.githooks/pre-push`）。
+AirM4 与 Mac mini 双机稳定运行 `0.4.17 (410)`（看板 52/52 全绿，`689d117`）：`#52` 修复 Gemini App 多浏览器配置回退（`gemini_session_redirected` 纳入 `publicFailure` + `classify`，`live.go` 跳过 302 重定向与非活跃配置并自动回退到已登录的 `Chrome Canary/Default`），经 Claude Opus 5.5 异厂只读生产复审 `PASS (0 blockers)` 并完成双机签名发版，Mac mini 与 AirM4 Gemini App 均实时恢复 `Ultra` 读数（当前用量 `100%` / 每周限额 `99%`）。
 
 ## 当前目标
 

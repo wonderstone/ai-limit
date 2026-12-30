@@ -86,3 +86,5 @@
 {"at":"2026-12-30T02:58:03Z","card":"52","evidence":"fix gemini_session_redirected publicFailure/classify and multi-profile fallback in live.go + 0.4.17 bump","stage":"implement","who":"controller"}
 {"at":"2026-12-30T02:58:03Z","card":"52","evidence":"go test -race ./internal/engine/... \u0026\u0026 go test ./... \u0026\u0026 ai-limit-gate 5/5 PASS","stage":"test","who":"controller"}
 {"at":"2026-12-30T03:00:47Z","card":"52","evidence":"Claude Opus 5.5 independent readonly review PASS | blocking: 0 (handback card52_review_verdict.md)","stage":"review","who":"controller"}
+{"at":"2026-12-30T03:02:09Z","card":"52","evidence":"RELEASE_DUAL_MAC_OK 0.4.17/410 @ 528268a; Air \u0026 Mini /health 0.4.17 + live Gemini Ultra 99%/100% verified","stage":"ship","who":"controller"}
+{"at":"2026-12-30T16:02:10+13:00","card":"52","stage":"done","who":"controller"}
