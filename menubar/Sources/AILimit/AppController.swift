@@ -12,7 +12,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         var loadRouting: @Sendable () -> RoutingSummary
         var preferences: Preferences
         var openURL: @MainActor (URL) -> Void
-        var openURLInProfile: @MainActor (URL, String) -> Bool = { _, _ in false }
+        var openURLInProfile: @MainActor (_ url: URL, _ profile: String, _ onFailure: @escaping @MainActor () -> Void) -> Bool = { _, _, _ in false }
         var makeDashboard: @MainActor (_ content: NSViewController, _ delegate: any NSWindowDelegate) -> NSPanel
         var presentDashboard: @MainActor (_ panel: NSPanel, _ activate: Bool) -> Void
 
@@ -27,7 +27,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 loadRouting: { RoutingSummary.load() },
                 preferences: Preferences(),
                 openURL: { NSWorkspace.shared.open($0) },
-                openURLInProfile: { AppController.openInBoundBrowser($0, profile: $1) },
+                openURLInProfile: { url, profile, onFailure in
+                    AppController.openInBoundBrowser(url, profile: profile, onFailure: onFailure)
+                },
                 makeDashboard: { content, delegate in AppController.makeDashboardPanel(content: content, delegate: delegate) },
                 presentDashboard: { panel, activate in
                     if activate {
@@ -47,7 +49,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     private let refreshBridge: @Sendable (_ force: Bool) async -> BrowserBridge.Result?
     private let loadRouting: @Sendable () -> RoutingSummary
     private let openURL: @MainActor (URL) -> Void
-    private let openURLInProfile: @MainActor (URL, String) -> Bool
+    private let openURLInProfile: @MainActor (_ url: URL, _ profile: String, _ onFailure: @escaping @MainActor () -> Void) -> Bool
     private let makeDashboard: @MainActor (_ content: NSViewController, _ delegate: any NSWindowDelegate) -> NSPanel
     private let presentDashboard: @MainActor (_ panel: NSPanel, _ activate: Bool) -> Void
     private let dashboardSurface = DashboardSurface()
@@ -230,21 +232,37 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     private func open(_ url: URL) {
-        if let profile = Self.boundBrowserProfile(for: url, quota: quota),
-           openURLInProfile(url, profile) {
+        if let profile = Self.boundBrowserProfile(for: url, quota: quota) {
+            var didFallback = false
+            let fallback: @MainActor () -> Void = { [openURL] in
+                guard !didFallback else { return }
+                didFallback = true
+                openURL(url)
+            }
+            if openURLInProfile(url, profile, fallback) {
+                return
+            }
+            fallback()
             return
         }
         openURL(url)
     }
 
+    private static func nonEmptyProfile(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
     static func boundBrowserProfile(for url: URL, quota: Quota?) -> String? {
         guard let quota else { return nil }
         if let billing = Billing.allCases.first(where: { $0.url == url }) {
-            return quota.apiCredits.providers[billing.rawValue]?.object("account_identity").text("profile")
+            return nonEmptyProfile(quota.apiCredits.providers[billing.rawValue]?.object("account_identity").text("profile"))
         }
         if url == Provider.googleFlow.dashboard {
-            return quota.providers[Provider.googleFlow.rawValue]?.text("browser_profile")
-                ?? quota.apiCredits.providers[Billing.google.rawValue]?.object("account_identity").text("profile")
+            return nonEmptyProfile(quota.apiCredits.providers[Billing.google.rawValue]?.object("account_identity").text("profile"))
+                ?? nonEmptyProfile(quota.providers[Provider.googleFlow.rawValue]?.text("browser_profile"))
         }
         return nil
     }
@@ -271,23 +289,51 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
     }
 
+    static let earlyLaunchFailureWindow: Duration = .seconds(5)
+
     @MainActor
-    static func openInBoundBrowser(_ url: URL, profile: String) -> Bool {
-        guard let spec = browserLaunchSpec(url: url, profile: profile),
-              FileManager.default.isExecutableFile(atPath: spec.executable) else { return false }
+    static func launchProcess(
+        executable: String,
+        arguments: [String],
+        earlyFailureWindow: Duration = earlyLaunchFailureWindow,
+        onEarlyFailure: @escaping @MainActor () -> Void
+    ) -> Bool {
+        guard FileManager.default.isExecutableFile(atPath: executable) else { return false }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: spec.executable)
-        process.arguments = spec.arguments
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        process.terminationHandler = { _ in }
+        let startedAt = ContinuousClock.now
+        process.terminationHandler = { proc in
+            let elapsed = ContinuousClock.now - startedAt
+            let failed = proc.terminationReason == .uncaughtSignal || proc.terminationStatus != 0
+            guard failed, elapsed <= earlyFailureWindow else { return }
+            Task { @MainActor in
+                onEarlyFailure()
+            }
+        }
         do {
             try process.run()
-            NSRunningApplication.runningApplications(withBundleIdentifier: spec.bundleID).first?.activate()
             return true
         } catch {
+            process.terminationHandler = nil
             return false
         }
+    }
+
+    @MainActor
+    static func openInBoundBrowser(
+        _ url: URL,
+        profile: String,
+        onFailure: @escaping @MainActor () -> Void
+    ) -> Bool {
+        guard let spec = browserLaunchSpec(url: url, profile: profile) else { return false }
+        guard launchProcess(executable: spec.executable, arguments: spec.arguments, onEarlyFailure: onFailure) else {
+            return false
+        }
+        NSRunningApplication.runningApplications(withBundleIdentifier: spec.bundleID).first?.activate()
+        return true
     }
 
     private func render() {

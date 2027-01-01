@@ -81,6 +81,7 @@ private final class Harness {
     let defaults: UserDefaults
     var opened: [URL] = []
     var openedInProfile: [(URL, String)] = []
+    var profileOpenHandler: (@MainActor (URL, String, @escaping @MainActor () -> Void) -> Bool)?
     var profileOpenSucceeds = true
     var presented: [Bool] = []
     var dashboardPanel: NSPanel?
@@ -102,9 +103,12 @@ private final class Harness {
             loadRouting: { routingCounter.increment(); return RoutingSummary() },
             preferences: preferences,
             openURL: { [weak self] in self?.opened.append($0) },
-            openURLInProfile: { [weak self] url, profile in
+            openURLInProfile: { [weak self] url, profile, onFailure in
                 guard let self else { return false }
                 self.openedInProfile.append((url, profile))
+                if let handler = self.profileOpenHandler {
+                    return handler(url, profile, onFailure)
+                }
                 return self.profileOpenSucceeds
             },
             makeDashboard: { [weak self] _, delegate in
@@ -552,23 +556,62 @@ private func clock(_ iso: String) -> String {
         await harness.settle()
 
         // Bound billing URLs route to their exact bound browser profile instead of system default browser.
+        // When Google Flow reports a fallback profile while Google API credit has a configured binding,
+        // the configured Google binding wins for Flow sign-in.
         harness.controller.perform(.open(Billing.google.url))
         harness.controller.perform(.open(Billing.claude.url))
         harness.controller.perform(.open(Provider.googleFlow.dashboard!))
         #expect(harness.openedInProfile.count == 3)
         #expect(harness.openedInProfile[0] == (Billing.google.url, "Chrome/Default"))
         #expect(harness.openedInProfile[1] == (Billing.claude.url, "Chrome Canary/Default"))
-        #expect(harness.openedInProfile[2] == (Provider.googleFlow.dashboard!, "Chrome/Profile 1"))
+        #expect(harness.openedInProfile[2] == (Provider.googleFlow.dashboard!, "Chrome/Default"))
         #expect(harness.opened.isEmpty)
+
+        // When no configured Google binding exists, Flow falls back to google_flow.browser_profile.
+        let flowFallbackQuota = try JSONDecoder().decode(Quota.self, from: Data("""
+        {
+          "generated_at": "2027-01-02T11:08:00+13:00",
+          "providers": {
+            "google_flow": {"available": true, "browser_profile": "Chrome/Profile 1"}
+          },
+          "api_credits": {
+            "providers": {}
+          }
+        }
+        """.utf8))
+        #expect(AppController.boundBrowserProfile(for: Provider.googleFlow.dashboard!, quota: flowFallbackQuota) == "Chrome/Profile 1")
 
         // Unbound URLs go directly to default openURL.
         harness.controller.perform(.open(Provider.copilot.dashboard!))
         #expect(harness.opened == [Provider.copilot.dashboard!])
 
-        // If launching the bound browser fails, falls back cleanly to default openURL.
+        // If launching the bound browser fails synchronously, falls back cleanly to default openURL once.
         harness.profileOpenSucceeds = false
         harness.controller.perform(.open(Billing.google.url))
-        #expect(harness.opened.last == Billing.google.url)
+        #expect(harness.opened == [Provider.copilot.dashboard!, Billing.google.url])
+
+        // If onFailure fires asynchronously (even multiple times) or alongside false return, fallback runs exactly once.
+        harness.opened.removeAll()
+        harness.profileOpenHandler = { _, _, onFailure in
+            Task { @MainActor in
+                onFailure()
+                onFailure()
+            }
+            return true
+        }
+        harness.controller.perform(.open(Billing.google.url))
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(harness.opened == [Billing.google.url])
+
+        harness.opened.removeAll()
+        harness.profileOpenHandler = { _, _, onFailure in
+            onFailure()
+            return false
+        }
+        harness.controller.perform(.open(Billing.claude.url))
+        #expect(harness.opened == [Billing.claude.url])
+        harness.profileOpenHandler = nil
 
         // Launch spec validation accepts Chrome/Chrome Canary Default & Profile N, rejects invalid inputs.
         let chromeSpec = try #require(AppController.browserLaunchSpec(url: Billing.google.url, profile: "Chrome/Default"))
@@ -580,6 +623,55 @@ private func clock(_ iso: String) -> String {
         #expect(AppController.browserLaunchSpec(url: URL(string: "http://example.com")!, profile: "Chrome/Default") == nil)
         #expect(AppController.browserLaunchSpec(url: Billing.google.url, profile: "Chrome/../Default") == nil)
         #expect(AppController.browserLaunchSpec(url: Billing.google.url, profile: "Safari/Default") == nil)
+    }
+
+    @Test func launchProcessTriggersFallbackOnceOnEarlyNonZeroExitOnly() async throws {
+        // Early nonzero exit (/usr/bin/false) triggers fallback exactly once on the main actor.
+        var failureCount = 0
+        let startedFail = AppController.launchProcess(
+            executable: "/usr/bin/false",
+            arguments: [],
+            earlyFailureWindow: .seconds(5),
+            onEarlyFailure: { failureCount += 1 })
+        #expect(startedFail)
+        for _ in 0..<50 where failureCount == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(failureCount == 1)
+
+        // Clean zero exit (/usr/bin/true, mirroring Chrome ProcessSingleton handoff) does not trigger fallback.
+        var successFailureCount = 0
+        let startedTrue = AppController.launchProcess(
+            executable: "/usr/bin/true",
+            arguments: [],
+            earlyFailureWindow: .seconds(5),
+            onEarlyFailure: { successFailureCount += 1 })
+        #expect(startedTrue)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(successFailureCount == 0)
+
+        // Missing executable fails synchronously without scheduling async fallback.
+        var missingFailureCount = 0
+        let startedMissing = AppController.launchProcess(
+            executable: "/nonexistent/ai-limit-browser",
+            arguments: [],
+            earlyFailureWindow: .seconds(5),
+            onEarlyFailure: { missingFailureCount += 1 })
+        #expect(!startedMissing)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(missingFailureCount == 0)
+
+        // Nonzero exit after earlyFailureWindow does not trigger stale fallback later.
+        var lateFailureCount = 0
+        let startedLate = AppController.launchProcess(
+            executable: "/bin/sh",
+            arguments: ["-c", "sleep 0.15; exit 1"],
+            earlyFailureWindow: .milliseconds(20),
+            onEarlyFailure: { lateFailureCount += 1 })
+        #expect(startedLate)
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(lateFailureCount == 0)
     }
 
     private func invoke(_ item: NSMenuItem) {
