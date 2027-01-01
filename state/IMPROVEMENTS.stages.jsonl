@@ -95,3 +95,5 @@
 {"at":"2027-01-01T22:19:03Z","card":"53","evidence":"swift test -warnings-as-errors 130/130 PASS; go test 14/14 PASS; ai-limit-gate 5/5 PASS","stage":"test","who":"controller"}
 {"at":"2027-01-02T11:19:29+13:00","card":"53","holder":"codex","note":"Worker launched (cross-review)","stage":"review","vendor":"codex","who":"worker-launch"}
 {"at":"2027-01-01T22:21:12Z","card":"53","evidence":"Codex gpt-6.2-sol R2 PASS | blocking: 0 (scorecard 0a1e17b054a44835ba600436bd428cb9)","stage":"review","who":"controller"}
+{"at":"2027-01-01T22:22:34Z","card":"53","evidence":"RELEASE_DUAL_MAC_OK (0.4.18 / 411 @ c8e7849); AirM4 \u0026 Mac mini /health ready 0.4.18 (411) widget_bridge.healthy=true","stage":"ship","who":"controller"}
+{"at":"2027-01-02T11:22:34+13:00","card":"53","stage":"done","who":"controller"}

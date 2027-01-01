@@ -1,14 +1,14 @@
 # 此刻
 
-更新：2026-12-30 16:02 NZDT（Jade · air-antigravity-ai-limit）
+更新：2027-01-02 11:23 NZDT（Jade · air-antigravity-ai-limit）
 
 ## 一句话现状
 
-AirM4 与 Mac mini 双机稳定运行 `0.4.17 (410)`（看板 52/52 全绿，`689d117`）：`#52` 修复 Gemini App 多浏览器配置回退（`gemini_session_redirected` 纳入 `publicFailure` + `classify`，`live.go` 跳过 302 重定向与非活跃配置并自动回退到已登录的 `Chrome Canary/Default`），经 Claude Opus 5.5 异厂只读生产复审 `PASS (0 blockers)` 并完成双机签名发版，Mac mini 与 AirM4 Gemini App 均实时恢复 `Ultra` 读数（当前用量 `100%` / 每周限额 `99%`）。
+AirM4 与 Mac mini 双机稳定运行 `0.4.18 (411)`（看板 53/53 全绿，`c8e7849`）：`#53` 修复 API 赠金与 Google Flow 点击「去登录」误走系统默认浏览器（如 Chrome Canary）导致绑定的普通 `Chrome/Default` 登录态未刷新的问题（`menubar/Sources/AILimit/AppController.swift` 按 `account_identity.profile` 精准拉起对应浏览器与 `--profile-directory`，Flow 优先遵循 Google 绑定档案，启动异常在 5 秒窗口内单次回退默认浏览器），经 Codex `gpt-6.2-sol` 异厂只读生产复审 R2 `PASS (0 blockers)` 并完成双机 Team 签名发版与 `/health` 验活。
 
 ## 当前目标
 
-- 菜单栏、本地 API（`127.0.0.1:17655`）及签名 App 的白名单 `export-cookies` CLI 在 Air / Mini 两台稳定一致运行 `0.4.16 (409)`；保留 `~/Library/LaunchAgents/*.python.bak` 观察后顺手清理。
+- 菜单栏、本地 API（`127.0.0.1:17655`）及签名 App 的白名单 `export-cookies` CLI 在 Air / Mini 两台稳定一致运行 `0.4.18 (411)`；等待 Tristan 确认是否要将 AirM4 的 Google（或三家）API 赠金绑定从 `Chrome/Default` 切换至日常默认浏览器 `Chrome Canary/Default`。
 
 ## 进行中
 
