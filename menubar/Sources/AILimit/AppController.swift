@@ -12,6 +12,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         var loadRouting: @Sendable () -> RoutingSummary
         var preferences: Preferences
         var openURL: @MainActor (URL) -> Void
+        var openURLInProfile: @MainActor (URL, String) -> Bool = { _, _ in false }
         var makeDashboard: @MainActor (_ content: NSViewController, _ delegate: any NSWindowDelegate) -> NSPanel
         var presentDashboard: @MainActor (_ panel: NSPanel, _ activate: Bool) -> Void
 
@@ -26,6 +27,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 loadRouting: { RoutingSummary.load() },
                 preferences: Preferences(),
                 openURL: { NSWorkspace.shared.open($0) },
+                openURLInProfile: { AppController.openInBoundBrowser($0, profile: $1) },
                 makeDashboard: { content, delegate in AppController.makeDashboardPanel(content: content, delegate: delegate) },
                 presentDashboard: { panel, activate in
                     if activate {
@@ -45,6 +47,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     private let refreshBridge: @Sendable (_ force: Bool) async -> BrowserBridge.Result?
     private let loadRouting: @Sendable () -> RoutingSummary
     private let openURL: @MainActor (URL) -> Void
+    private let openURLInProfile: @MainActor (URL, String) -> Bool
     private let makeDashboard: @MainActor (_ content: NSViewController, _ delegate: any NSWindowDelegate) -> NSPanel
     private let presentDashboard: @MainActor (_ panel: NSPanel, _ activate: Bool) -> Void
     private let dashboardSurface = DashboardSurface()
@@ -85,6 +88,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         loadRouting = environment.loadRouting
         preferences = environment.preferences
         openURL = environment.openURL
+        openURLInProfile = environment.openURLInProfile
         makeDashboard = environment.makeDashboard
         presentDashboard = environment.presentDashboard
         super.init()
@@ -165,7 +169,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         case .service(let provider): preferences.set(provider, visible: !preferences.includes(provider))
         case .credit(let billing): preferences.set(billing, visible: !preferences.includes(billing))
         case .login: setLoginItem(!LoginItem.enabled)
-        case .open(let url): openURL(url)
+        case .open(let url): open(url)
         case .settings: showSettings()
         case .quit: NSApp.terminate(nil)
         }
@@ -225,6 +229,67 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
     }
 
+    private func open(_ url: URL) {
+        if let profile = Self.boundBrowserProfile(for: url, quota: quota),
+           openURLInProfile(url, profile) {
+            return
+        }
+        openURL(url)
+    }
+
+    static func boundBrowserProfile(for url: URL, quota: Quota?) -> String? {
+        guard let quota else { return nil }
+        if let billing = Billing.allCases.first(where: { $0.url == url }) {
+            return quota.apiCredits.providers[billing.rawValue]?.object("account_identity").text("profile")
+        }
+        if url == Provider.googleFlow.dashboard {
+            return quota.providers[Provider.googleFlow.rawValue]?.text("browser_profile")
+                ?? quota.apiCredits.providers[Billing.google.rawValue]?.object("account_identity").text("profile")
+        }
+        return nil
+    }
+
+    static func browserLaunchSpec(url: URL, profile: String) -> (executable: String, bundleID: String, arguments: [String])? {
+        guard url.scheme?.lowercased() == "https" else { return nil }
+        let parts = profile.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+            .map(String.init)
+        guard parts.count == 2 else { return nil }
+        let dir = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        let validDir = dir == "Default"
+            || dir.range(of: #"\AProfile [0-9]+\z"#, options: .regularExpression) != nil
+        guard validDir else { return nil }
+        switch parts[0].trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "Chrome":
+            return ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                    "com.google.Chrome", ["--profile-directory=\(dir)", url.absoluteString])
+        case "Chrome Canary":
+            return ("/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+                    "com.google.Chrome.canary", ["--profile-directory=\(dir)", url.absoluteString])
+        default:
+            return nil
+        }
+    }
+
+    @MainActor
+    static func openInBoundBrowser(_ url: URL, profile: String) -> Bool {
+        guard let spec = browserLaunchSpec(url: url, profile: profile),
+              FileManager.default.isExecutableFile(atPath: spec.executable) else { return false }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: spec.executable)
+        process.arguments = spec.arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { _ in }
+        do {
+            try process.run()
+            NSRunningApplication.runningApplications(withBundleIdentifier: spec.bundleID).first?.activate()
+            return true
+        } catch {
+            return false
+        }
+    }
+
     private func render() {
         let status = readingStatus
         statusItem?.button?.toolTip = "ai-limit — \(status)"
@@ -256,7 +321,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                                 routing: routing.baseSummary(labels, liveQuota: quota),
                                 routingByok: routing.byokSummary(labels),
                                 status: message, actions: [refreshButton, settingsButton], emptyAction: install,
-                                open: { [weak self] in self?.openURL($0) },
+                                open: { [weak self] in self?.open($0) },
                                 detail: { [weak self] source in
                                     if case .provider(let provider) = source {
                                         self?.showDetail(provider, endpoint: provider.endpoint)
@@ -281,7 +346,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         switch source {
         case .provider(let provider):
             if let url = provider.dashboard {
-                menu.addItem(DashboardMenuItem(labels("Provider", "官网")) { [weak self] in self?.openURL(url) })
+                menu.addItem(DashboardMenuItem(labels("Provider", "官网")) { [weak self] in self?.open(url) })
             }
             if let endpoint = provider.endpoint {
                 menu.addItem(DashboardMenuItem(labels("Check", "核对")) { [weak self] in
@@ -289,7 +354,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 })
             }
         case .billing(let billing):
-            menu.addItem(DashboardMenuItem(labels("Billing", "账单")) { [weak self] in self?.openURL(billing.url) })
+            menu.addItem(DashboardMenuItem(labels("Billing", "账单")) { [weak self] in self?.open(billing.url) })
         }
         return menu.items.isEmpty ? nil : menu
     }
@@ -305,7 +370,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         var actions: [NSView] = []
         if let url = provider.dashboard {
             actions.append(ActionButton(labels("Provider", "官网")) { [weak self] _ in
-                self?.openURL(url)
+                self?.open(url)
             })
         }
         if let endpoint = provider.endpoint {

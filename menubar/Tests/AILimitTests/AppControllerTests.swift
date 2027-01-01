@@ -80,6 +80,8 @@ private final class Harness {
     let suite = "AILimitTests.AppController.\(UUID().uuidString)"
     let defaults: UserDefaults
     var opened: [URL] = []
+    var openedInProfile: [(URL, String)] = []
+    var profileOpenSucceeds = true
     var presented: [Bool] = []
     var dashboardPanel: NSPanel?
     var routingLoads = 0
@@ -100,6 +102,11 @@ private final class Harness {
             loadRouting: { routingCounter.increment(); return RoutingSummary() },
             preferences: preferences,
             openURL: { [weak self] in self?.opened.append($0) },
+            openURLInProfile: { [weak self] url, profile in
+                guard let self else { return false }
+                self.openedInProfile.append((url, profile))
+                return self.profileOpenSucceeds
+            },
             makeDashboard: { [weak self] _, delegate in
                 // Deferred, never ordered front: no window server surface is shown.
                 let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 420, height: 260),
@@ -516,6 +523,63 @@ private func clock(_ iso: String) -> String {
         #expect(!card.subviews.isEmpty)
         let okCard = harness.controller.providerCard(.codex, ["plan_label": .string("Plus")])
         #expect(!okCard.subviews.isEmpty)
+    }
+
+    @Test func boundBrowserSignInOpensExactProfileAndFallsBackCleanly() async throws {
+        let q = try JSONDecoder().decode(Quota.self, from: Data("""
+        {
+          "generated_at": "2027-01-02T11:08:00+13:00",
+          "providers": {
+            "google_flow": {"available": true, "browser_profile": "Chrome/Profile 1"}
+          },
+          "api_credits": {
+            "providers": {
+              "google": {
+                "status": "error",
+                "error_code": "google_platform_auth_unavailable",
+                "account_identity": {"profile": "Chrome/Default"}
+              },
+              "claude": {
+                "status": "ok",
+                "account_identity": {"profile": "Chrome Canary/Default"}
+              }
+            }
+          }
+        }
+        """.utf8))
+        let harness = Harness(FakeBackend(fallback: .success(q)))
+        harness.controller.refresh(.apiOnly)
+        await harness.settle()
+
+        // Bound billing URLs route to their exact bound browser profile instead of system default browser.
+        harness.controller.perform(.open(Billing.google.url))
+        harness.controller.perform(.open(Billing.claude.url))
+        harness.controller.perform(.open(Provider.googleFlow.dashboard!))
+        #expect(harness.openedInProfile.count == 3)
+        #expect(harness.openedInProfile[0] == (Billing.google.url, "Chrome/Default"))
+        #expect(harness.openedInProfile[1] == (Billing.claude.url, "Chrome Canary/Default"))
+        #expect(harness.openedInProfile[2] == (Provider.googleFlow.dashboard!, "Chrome/Profile 1"))
+        #expect(harness.opened.isEmpty)
+
+        // Unbound URLs go directly to default openURL.
+        harness.controller.perform(.open(Provider.copilot.dashboard!))
+        #expect(harness.opened == [Provider.copilot.dashboard!])
+
+        // If launching the bound browser fails, falls back cleanly to default openURL.
+        harness.profileOpenSucceeds = false
+        harness.controller.perform(.open(Billing.google.url))
+        #expect(harness.opened.last == Billing.google.url)
+
+        // Launch spec validation accepts Chrome/Chrome Canary Default & Profile N, rejects invalid inputs.
+        let chromeSpec = try #require(AppController.browserLaunchSpec(url: Billing.google.url, profile: "Chrome/Default"))
+        #expect(chromeSpec.bundleID == "com.google.Chrome")
+        #expect(chromeSpec.arguments == ["--profile-directory=Default", Billing.google.url.absoluteString])
+        let canarySpec = try #require(AppController.browserLaunchSpec(url: Billing.claude.url, profile: "Chrome Canary/Profile 2"))
+        #expect(canarySpec.bundleID == "com.google.Chrome.canary")
+        #expect(canarySpec.arguments == ["--profile-directory=Profile 2", Billing.claude.url.absoluteString])
+        #expect(AppController.browserLaunchSpec(url: URL(string: "http://example.com")!, profile: "Chrome/Default") == nil)
+        #expect(AppController.browserLaunchSpec(url: Billing.google.url, profile: "Chrome/../Default") == nil)
+        #expect(AppController.browserLaunchSpec(url: Billing.google.url, profile: "Safari/Default") == nil)
     }
 
     private func invoke(_ item: NSMenuItem) {
