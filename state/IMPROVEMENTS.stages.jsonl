@@ -88,3 +88,10 @@
 {"at":"2026-12-30T03:00:47Z","card":"52","evidence":"Claude Opus 5.5 independent readonly review PASS | blocking: 0 (handback card52_review_verdict.md)","stage":"review","who":"controller"}
 {"at":"2026-12-30T03:02:09Z","card":"52","evidence":"RELEASE_DUAL_MAC_OK 0.4.17/410 @ 528268a; Air \u0026 Mini /health 0.4.17 + live Gemini Ultra 99%/100% verified","stage":"ship","who":"controller"}
 {"at":"2026-12-30T16:02:10+13:00","card":"52","stage":"done","who":"controller"}
+{"at":"2027-01-02T11:11:59+13:00","card":"53","stage":"implement","who":"controller"}
+{"at":"2027-01-01T22:13:16Z","card":"53","evidence":"route sign-in/billing/Flow URLs to exact bound browser \u0026 profile in AppController.swift + 0.4.18 bump","stage":"implement","who":"controller"}
+{"at":"2027-01-01T22:13:16Z","card":"53","evidence":"swift test -Xswiftc -warnings-as-errors 129/129 PASS \u0026\u0026 ai-limit-gate 5/5 PASS","stage":"test","who":"controller"}
+{"at":"2027-01-01T22:19:03Z","card":"53","evidence":"3f865de: Flow bound-profile precedence + early launch failure once-guarded fallback","stage":"implement","who":"controller"}
+{"at":"2027-01-01T22:19:03Z","card":"53","evidence":"swift test -warnings-as-errors 130/130 PASS; go test 14/14 PASS; ai-limit-gate 5/5 PASS","stage":"test","who":"controller"}
+{"at":"2027-01-02T11:19:29+13:00","card":"53","holder":"codex","note":"Worker launched (cross-review)","stage":"review","vendor":"codex","who":"worker-launch"}
+{"at":"2027-01-01T22:21:12Z","card":"53","evidence":"Codex gpt-6.2-sol R2 PASS | blocking: 0 (scorecard 0a1e17b054a44835ba600436bd428cb9)","stage":"review","who":"controller"}
